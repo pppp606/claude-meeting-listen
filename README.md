@@ -55,14 +55,15 @@ The two skills are examples. They share one transcript stream, so only one can r
 
 ## How the transcript reaches Claude Code in real time
 
-Claude Code has a tool called Monitor, which delivers each line a background command prints as a notification.
-Here, the transcriber writes one line every time an utterance is finalized, and Monitor delivers that line to Claude Code.
+Claude Code has a tool called Monitor, which delivers what a background command prints as notifications.
+Here, the transcriber writes one line every time an utterance is finalized. `follow.sh` holds those lines back and prints them
+together at most once per interval, and Monitor delivers each batch to Claude Code as one notification.
 Claude Code runs once per notification and, following the skill's instructions, decides whether to do something or nothing.
 
 ```
 meeting app audio → meeting-listen (on-device recognition) → current.log, one line per utterance
-                                                               ↓ follow.sh streams new lines
-                                  Claude Code's Monitor ← 1 line = 1 notification
+                                                               ↓ follow.sh delivers them in batches
+                                  Claude Code's Monitor ← 1 batch = 1 notification
                                                                ↓
                                   the skill decides: investigate, add a draft, or do nothing
 ```
@@ -72,8 +73,19 @@ A skill only needs the three scripts installed in `~/.claude/skills/meeting-list
 | Script | Role | How Claude Code calls it |
 |---|---|---|
 | `start.sh` | Starts the tool in the background and returns immediately. Finalized utterances and errors go to `current.log`. Extra arguments such as `--locale en-US` or `--no-mic` are passed to the tool | Run with Bash |
-| `follow.sh` | Streams new lines of `current.log` to stdout. It records how many lines were read, so a re-armed Monitor resumes where it left off | Read with Monitor (`timeout_ms` at the maximum, 1800000) |
+| `follow.sh` | Prints new lines of `current.log` in batches. It records how many lines were delivered, so a re-armed Monitor resumes where it left off | Read with Monitor (`timeout_ms` at the maximum, 1800000) |
 | `stop.sh` | Sends SIGINT to the tool, which finalizes the utterance in progress and exits | Run with Bash, then stop the Monitor with TaskStop |
+
+`follow.sh` takes two options that set how often Claude Code runs:
+
+| Option | Meaning |
+|---|---|
+| `--interval <seconds>` | How long to collect utterances before delivering them. Default: 30. With 0, every utterance is delivered at once |
+| `--trigger <regex>` | A `me` utterance that matches this extended regex is delivered immediately, with everything held back so far. Use it for what you say out loud when you want a lookup, such as `let me check` |
+
+Startup messages, warnings, errors, and the final `Stopped.` line are always delivered immediately.
+`/meeting-listen` uses 30 seconds with a trigger; `/meeting-issues` uses 120 seconds. To change that, tell Claude Code the interval you want
+when you start the skill, or edit the skill.
 
 These lines arrive:
 
@@ -103,9 +115,9 @@ description: <What it listens for and what it does. What kind of request should 
 
 ## Starting
 1. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash.
-2. Read `~/.claude/skills/meeting-listen/bin/follow.sh` with Monitor, `timeout_ms` 1800000. Re-arm it with the same command when it expires.
+2. Read `~/.claude/skills/meeting-listen/bin/follow.sh --interval 30` with Monitor, `timeout_ms` 1800000. Re-arm it with the same command when it expires.
 
-## When an utterance arrives
+## When utterances arrive
 <Which utterances to react to. State that nothing is output otherwise.>
 <What to do when reacting, and how to tell the user.>
 
@@ -130,8 +142,10 @@ Points to keep in mind:
 
 - **The meeting transcript is sent to Claude (Anthropic's API).** Speech recognition runs entirely on device, but once Claude Code reads the transcript,
   the full text of every utterance, yours and the other participants', leaves your Mac. That rules it out for some meetings. Decide for each meeting whether it is acceptable.
-- Claude Code runs once every time an utterance is finalized. In the author's meetings (in Japanese) the median utterance was about 13 seconds,
-  which means several hundred runs per hour, with the usage that implies.
+- Claude Code runs once per batch of utterances: at most 120 times per hour at the default 30-second interval, plus once for each trigger phrase.
+  Delivering every utterance separately (`--interval 0`) means several hundred runs per hour; in the author's meetings (in Japanese)
+  the median utterance was about 13 seconds. A longer interval costs less and answers later. Each run also gets more expensive as the
+  session grows, so for a long meeting a smaller model for the session helps as well.
 - A Monitor lasts at most 30 minutes. The skills re-arm it when it expires and pick up the utterances that arrived in between.
 - Two recognizers run at the same time, one per source.
 - Languages other than Japanese have not been tested by the author.

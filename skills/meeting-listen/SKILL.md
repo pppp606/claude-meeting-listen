@@ -15,12 +15,19 @@ The scripts are in `~/.claude/skills/meeting-listen/bin/`.
 1. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash. It keeps running in the background and returns immediately.
    The transcription language defaults to Japanese. For another language, pass a locale: `start.sh --locale en-US`.
    If the user does not want their microphone transcribed, pass `--no-mic`.
-2. Read `~/.claude/skills/meeting-listen/bin/follow.sh` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
+2. Read `~/.claude/skills/meeting-listen/bin/follow.sh --interval 30 --trigger '<regex>'` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
+   - `--interval 30` holds utterances back and delivers them together every 30 seconds, so you run once per batch and not once per utterance.
+     Use the interval the user asks for if they want fewer runs (longer) or faster answers (shorter).
+   - `--trigger` is an extended regex. A `me` utterance that matches is delivered immediately, together with everything held back.
+     Write it for the phrases the user would say out loud to ask for a lookup, in the transcription language.
+     Japanese: `調べ|確認し|どうなって`. English: `look (it|that|this) up|let me check|I'll check`. If the user tells you their own phrase, use that.
 3. Tell the user in one line that you are listening.
 
 When the Monitor expires, re-arm it with the same command. The read position is recorded, so utterances that arrived in the gap are delivered too.
 
 ## Lines you receive
+
+One notification usually carries several lines: the utterances of the last interval, in order. Read them as one stretch of conversation and decide once.
 
 - `[others 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from what is playing on the Mac, that is, the other participants.
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone, that is, the user.
@@ -48,8 +55,9 @@ In those cases output nothing at all (do not write "nothing to report"). When in
 - Reply in the language the user uses with you, whatever language the meeting is in.
 - Prioritize speed. Answer from searches and file reads first. When you are not sure, say "unverified". Never state a guess as a fact.
 - The transcript contains recognition errors (for example, "SDK" heard as a similar-sounding word). Map words to similar-sounding names in the repository, and say that you did.
-- If the next utterance arrives while you are investigating, decide whether to switch to the new question or continue. Use earlier utterances as context.
-- One question may span several utterances. If it seems cut off, wait for the next utterance before investigating.
+- If the next batch arrives while you are investigating, decide whether to switch to the new question or continue. Use earlier utterances as context.
+- If a question seems cut off at the end of a batch, wait for the next batch before investigating.
+- If a batch contains a question that the meeting itself already answered later in the same batch, do not investigate it.
 - If the user listens on speakers, a remark by the others can also show up as a `me` line at about the same time. Treat such a pair as one remark by the others.
 
 ## Rules

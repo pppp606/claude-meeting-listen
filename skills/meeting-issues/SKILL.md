@@ -16,12 +16,16 @@ The scripts that deliver the transcript are in `~/.claude/skills/meeting-listen/
 2. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash. It keeps running in the background and returns immediately.
    The transcription language defaults to Japanese. For another language, pass a locale: `start.sh --locale en-US`.
    If the user does not want their microphone transcribed, pass `--no-mic`.
-3. Read `~/.claude/skills/meeting-listen/bin/follow.sh` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
+3. Read `~/.claude/skills/meeting-listen/bin/follow.sh --interval 120` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
+   `--interval 120` holds utterances back and delivers them together every two minutes, so you run once per batch and not once per utterance.
+   Drafts are not urgent, so a long interval is fine. Use the interval the user asks for if they want a different one.
 4. Tell the user in one line that you are listening and that issues will be created only after they confirm them at the end.
 
 When the Monitor expires, re-arm it with the same command. The read position is recorded, so utterances that arrived in the gap are delivered too.
 
 ## Lines you receive
+
+One notification usually carries several lines: the utterances of the last interval, in order. Read them as one stretch of conversation and decide once.
 
 - `[others 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from what is playing on the Mac, that is, the other participants.
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone, that is, the user.
