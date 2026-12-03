@@ -1,11 +1,17 @@
-// Captures the audio playing on this Mac (for example, the other participants in a meeting app)
-// and transcribes it in real time with Apple's on-device speech recognition.
+// Captures the audio playing on this Mac (for example, the other participants in a meeting app) and the microphone,
+// and transcribes both in real time with Apple's on-device speech recognition.
+// The two are recognized separately: lines are labeled "others" (what plays on the Mac) and "me" (the microphone).
 // Audio is not saved by default. Only finalized utterances are appended to a file, with timestamps.
-// Usage: meeting-listen [--out <file>] [--locale <id>] [--seconds <n>] [--volatile] [--volatile-log] [--save-audio <file.caf>]
+// Usage: meeting-listen [--out <file>] [--locale <id>] [--seconds <n>] [--no-mic] [--no-echo-cancellation]
+//                       [--volatile] [--volatile-log] [--save-audio <file.caf>]
 // --locale: language to transcribe, as a locale identifier (default: ja-JP).
+// --no-mic: transcribe only what plays on the Mac.
+// --no-echo-cancellation: read the microphone without voice processing. With speakers, the microphone then also
+//   picks up the other participants.
 // --volatile: print in-progress results. --volatile-log: also record them in the output file ("final": false).
-// --save-audio: also save the captured audio (as converted for recognition).
-// Stop with Ctrl+C. The first run asks for the "System Audio Recording" permission.
+// --save-audio: also save the captured audio (as converted for recognition). The microphone goes to <file>-mic.caf.
+// Stop with Ctrl+C. The first run asks for the "System Audio Recording" and "Microphone" permissions.
+import AVFoundation
 import AVFAudio
 import CoreAudio
 import CoreMedia
@@ -83,15 +89,178 @@ final class SystemAudioTap {
     }
 }
 
+/// The microphone, read through AVAudioEngine. With echo cancellation, the input goes through Apple's voice processing,
+/// which removes what the Mac itself is playing from the microphone signal.
+final class MicrophoneCapture {
+    private let engine = AVAudioEngine()
+
+    func start(echoCancellation: Bool, handler: @escaping (AVAudioPCMBuffer) -> Void) throws {
+        let input = engine.inputNode
+        if echoCancellation {
+            try input.setVoiceProcessingEnabled(true)
+            // Voice processing lowers the volume of other audio by default. Keep that to the minimum.
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1)
+        else { throw NSError(domain: "meeting-listen", code: 1, userInfo: [NSLocalizedDescriptionKey: "no input device"]) }
+        input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate * 0.1), format: format) { buffer, _ in
+            // Voice processing can deliver several channels. The first one carries the voice.
+            guard let source = buffer.floatChannelData?[0], buffer.frameLength > 0,
+                  let copy = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameLength),
+                  let destination = copy.floatChannelData?[0]
+            else { return }
+            copy.frameLength = buffer.frameLength
+            memcpy(destination, source, Int(buffer.frameLength) * MemoryLayout<Float>.size)
+            handler(copy)
+        }
+        engine.prepare()
+        try engine.start()
+    }
+
+    func stop() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+}
+
+/// Where results go: the JSONL file and the screen. Two recognizers write here, so writes are serialized.
+final class Output: @unchecked Sendable {
+    private let handle: FileHandle
+    private let lock = NSLock()
+    let started = Date()
+
+    init(handle: FileHandle) { self.handle = handle }
+
+    func write(record: [String: Any], line: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) {
+            handle.write(data + Data("\n".utf8))
+        }
+        if let line { print(line) }
+    }
+
+    func close() { try? handle.close() }
+}
+
+/// One recognition pipeline: audio buffers from one source in, transcribed utterances out.
+/// `feed` is called from that source's audio thread only.
+final class Recognizer: @unchecked Sendable {
+    let speaker: String
+    private let transcriber: SpeechTranscriber
+    private let analyzer: SpeechAnalyzer
+    private let format: AVAudioFormat
+    private let continuation: AsyncStream<AnalyzerInput>.Continuation
+    private let inputs: AsyncStream<AnalyzerInput>
+    private var converter: AVAudioConverter?
+    private var audioFile: AVAudioFile?
+    private var reader: Task<Void, Error>?
+    private(set) var receivedBuffers = 0
+    private(set) var peak: Float = 0
+
+    init(speaker: String, locale: Locale, format: AVAudioFormat, audioPath: String?) throws {
+        self.speaker = speaker
+        self.format = format
+        transcriber = SpeechTranscriber(
+            locale: locale, transcriptionOptions: [],
+            reportingOptions: [.volatileResults, .fastResults],
+            attributeOptions: [.audioTimeRange, .transcriptionConfidence]
+        )
+        analyzer = SpeechAnalyzer(modules: [transcriber])
+        (inputs, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+        if let audioPath {
+            try? FileManager.default.createDirectory(
+                atPath: (audioPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true
+            )
+            audioFile = try AVAudioFile(
+                forWriting: URL(fileURLWithPath: audioPath), settings: format.settings,
+                commonFormat: format.commonFormat, interleaved: format.isInterleaved
+            )
+            print("Saving audio (\(speaker)): \(audioPath)")
+        }
+    }
+
+    func start(output: Output, showVolatile: Bool, logVolatile: Bool) async throws {
+        let transcriber = self.transcriber
+        let speaker = self.speaker
+        reader = Task {
+            for try await result in transcriber.results {
+                let text = String(result.text.characters)
+                let received = Date().timeIntervalSince(output.started)
+                var record: [String: Any] = [
+                    "speaker": speaker, "final": result.isFinal, "receivedAt": received,
+                    "audioStart": result.range.start.seconds, "audioEnd": result.range.end.seconds, "text": text,
+                ]
+                guard result.isFinal else {
+                    if showVolatile { print("  … \(speaker): \(text)") }
+                    if logVolatile { output.write(record: record, line: nil) }
+                    continue
+                }
+                var lowConfidence: [[String: Any]] = []
+                for run in result.text.runs {
+                    if let confidence = run.transcriptionConfidence, confidence < 0.8 {
+                        lowConfidence.append(["text": String(result.text[run.range].characters), "confidence": confidence])
+                    }
+                }
+                record["lowConfidence"] = lowConfidence
+                output.write(record: record, line: String(
+                    format: "[%@ %.1f-%.1f recv %.1fs] %@", speaker, result.range.start.seconds, result.range.end.seconds, received, text
+                ))
+            }
+        }
+        try await analyzer.start(inputSequence: inputs)
+    }
+
+    func feed(_ buffer: AVAudioPCMBuffer) {
+        receivedBuffers += 1
+        if converter == nil { converter = AVAudioConverter(from: buffer.format, to: format) }
+        guard let converter else { return }
+        if let samples = buffer.floatChannelData?[0] {
+            for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(samples[i])) }
+        }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return }
+        var consumed = false
+        var error: NSError?
+        converter.convert(to: converted, error: &error) { _, status in
+            if consumed { status.pointee = .noDataNow; return nil }
+            consumed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        if error == nil, converted.frameLength > 0 {
+            try? audioFile?.write(from: converted)
+            continuation.yield(AnalyzerInput(buffer: converted))
+        }
+    }
+
+    /// Call after the audio source has stopped.
+    func finish() async throws {
+        audioFile = nil  // closes the file
+        continuation.finish()
+        guard receivedBuffers > 0 else {
+            // An analyzer that never received audio does not return from finishing, so leave it and stop reading.
+            reader?.cancel()
+            return
+        }
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+        try await reader?.value
+    }
+}
+
 @main
-struct TranscribeSystemAudio {
+struct MeetingListen {
     static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
+        let knownFlags: Set<String> = ["--volatile", "--volatile-log", "--no-mic", "--no-echo-cancellation"]
         var options: [String: String] = [:]
         var flags: Set<String> = []
         var iterator = CommandLine.arguments.dropFirst().makeIterator()
         while let argument = iterator.next() {
-            if argument == "--volatile" || argument == "--volatile-log" { flags.insert(String(argument.dropFirst(2))) } else if argument.hasPrefix("--"), let value = iterator.next() {
+            if knownFlags.contains(argument) { flags.insert(String(argument.dropFirst(2))) } else if argument.hasPrefix("--"), let value = iterator.next() {
                 options[String(argument.dropFirst(2))] = value
             } else { fail("unknown argument: \(argument)") }
         }
@@ -104,107 +273,56 @@ struct TranscribeSystemAudio {
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeID)) else {
             fail("SpeechTranscriber does not support the locale \(localeID)")
         }
-        let transcriber = SpeechTranscriber(
-            locale: locale, transcriptionOptions: [],
-            reportingOptions: [.volatileResults, .fastResults],
-            attributeOptions: [.audioTimeRange, .transcriptionConfidence]
-        )
         do {
-            if try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) != nil {
+            let probe = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
+            if try await AssetInventory.assetInstallationRequest(supporting: [probe]) != nil {
                 fail("the speech recognition model for \(localeID) is not installed; download it first")
             }
-            guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+            guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probe]) else {
                 fail("cannot determine the audio format the recognizer accepts")
             }
-
-            let (inputs, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-            nonisolated(unsafe) var audioFile: AVAudioFile?
-            if let audioPath = options["save-audio"] {
-                try? FileManager.default.createDirectory(
-                    atPath: (audioPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true
-                )
-                audioFile = try AVAudioFile(
-                    forWriting: URL(fileURLWithPath: audioPath), settings: analyzerFormat.settings,
-                    commonFormat: analyzerFormat.commonFormat, interleaved: analyzerFormat.isInterleaved
-                )
-                print("Saving audio: \(audioPath)")
-            }
-            let tap = SystemAudioTap()
-            nonisolated(unsafe) var converter: AVAudioConverter?
-            nonisolated(unsafe) var peak: Float = 0
-            nonisolated(unsafe) var receivedBuffers = 0
-            tap.start { buffer in
-                receivedBuffers += 1
-                if converter == nil { converter = AVAudioConverter(from: buffer.format, to: analyzerFormat) }
-                guard let converter else { return }
-                if let samples = buffer.floatChannelData?[0] {
-                    for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(samples[i])) }
-                }
-                let ratio = analyzerFormat.sampleRate / buffer.format.sampleRate
-                let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
-                guard let output = AVAudioPCMBuffer(pcmFormat: analyzerFormat, frameCapacity: capacity) else { return }
-                nonisolated(unsafe) var consumed = false
-                var error: NSError?
-                converter.convert(to: output, error: &error) { _, status in
-                    if consumed { status.pointee = .noDataNow; return nil }
-                    consumed = true
-                    status.pointee = .haveData
-                    return buffer
-                }
-                if error == nil, output.frameLength > 0 {
-                    try? audioFile?.write(from: output)
-                    continuation.yield(AnalyzerInput(buffer: output))
-                }
-            }
-            print("Capturing: \(tap.format.sampleRate) Hz, \(tap.format.channelCount) ch -> \(analyzerFormat.sampleRate) Hz for recognition (\(localeID))")
-            print("Output: \(outPath) (Ctrl+C to stop)")
 
             try? FileManager.default.createDirectory(
                 atPath: (outPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true
             )
             FileManager.default.createFile(atPath: outPath, contents: nil)
             guard let handle = FileHandle(forWritingAtPath: outPath) else { fail("cannot write to \(outPath)") }
+            let output = Output(handle: handle)
             let showVolatile = flags.contains("volatile")
             let logVolatile = flags.contains("volatile-log")
-            let started = Date()
 
-            let reader = Task {
-                for try await result in transcriber.results {
-                    let text = String(result.text.characters)
-                    guard result.isFinal else {
-                        if showVolatile { print("  … \(text)") }
-                        if logVolatile {
-                            let record: [String: Any] = [
-                                "final": false, "receivedAt": Date().timeIntervalSince(started),
-                                "audioStart": result.range.start.seconds, "audioEnd": result.range.end.seconds, "text": text,
-                            ]
-                            if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) {
-                                handle.write(data + Data("\n".utf8))
-                            }
-                        }
-                        continue
+            // What plays on the Mac
+            let audioPath = options["save-audio"]
+            let others = try Recognizer(speaker: "others", locale: locale, format: analyzerFormat, audioPath: audioPath)
+            try await others.start(output: output, showVolatile: showVolatile, logVolatile: logVolatile)
+            let tap = SystemAudioTap()
+            tap.start { others.feed($0) }
+            print("Capturing: \(tap.format.sampleRate) Hz, \(tap.format.channelCount) ch -> \(analyzerFormat.sampleRate) Hz for recognition (\(localeID))")
+
+            // The microphone
+            var me: Recognizer?
+            let microphone = MicrophoneCapture()
+            if !flags.contains("no-mic") {
+                if await AVCaptureDevice.requestAccess(for: .audio) {
+                    let echoCancellation = !flags.contains("no-echo-cancellation")
+                    let micPath = audioPath.map { ($0 as NSString).deletingPathExtension + "-mic." + ($0 as NSString).pathExtension }
+                    let recognizer = try Recognizer(speaker: "me", locale: locale, format: analyzerFormat, audioPath: micPath)
+                    do {
+                        try microphone.start(echoCancellation: echoCancellation) { recognizer.feed($0) }
+                        try await recognizer.start(output: output, showVolatile: showVolatile, logVolatile: logVolatile)
+                        me = recognizer
+                        print("Microphone: on, echo cancellation \(echoCancellation ? "on" : "off")")
+                    } catch {
+                        microphone.stop()
+                        print("Warning: cannot read the microphone (\(error.localizedDescription)). Transcribing only what plays on the Mac.")
                     }
-                    var lowConfidence: [[String: Any]] = []
-                    for run in result.text.runs {
-                        if let confidence = run.transcriptionConfidence, confidence < 0.8 {
-                            lowConfidence.append(["text": String(result.text[run.range].characters), "confidence": confidence])
-                        }
-                    }
-                    let record: [String: Any] = [
-                        "final": true, "receivedAt": Date().timeIntervalSince(started),
-                        "audioStart": result.range.start.seconds, "audioEnd": result.range.end.seconds,
-                        "text": text, "lowConfidence": lowConfidence,
-                    ]
-                    if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) {
-                        handle.write(data + Data("\n".utf8))
-                    }
-                    print(String(format: "[%.1f-%.1f recv %.1fs] %@", result.range.start.seconds, result.range.end.seconds,
-                                 Date().timeIntervalSince(started), text))
+                } else {
+                    print("Warning: no Microphone permission for this terminal. Transcribing only what plays on the Mac.")
                 }
+            } else {
+                print("Microphone: off")
             }
-
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
-            try await analyzer.start(inputSequence: inputs)
+            print("Output: \(outPath) (Ctrl+C to stop)")
 
             signal(SIGINT, SIG_IGN)
             let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -217,17 +335,18 @@ struct TranscribeSystemAudio {
             for await _ in stops { break }
 
             tap.stop()
-            audioFile = nil  // closes the file
-            if receivedBuffers == 0 {
-                // No buffers arrive if nothing ever played. Finalizing the analyzer then never returns, so stop here.
-                print("Stopped. No audio was received (nothing was playing, or the System Audio Recording permission is missing).")
-                exit(0)
+            if me != nil { microphone.stop() }
+            try await others.finish()
+            try await me?.finish()
+            output.close()
+
+            var levels = [String(format: "others %.3f", others.peak)]
+            if let me { levels.append(String(format: "me %.3f", me.peak)) }
+            var note = ""
+            if others.receivedBuffers == 0 {
+                note = " (nothing played on the Mac, or the System Audio Recording permission is missing)"
             }
-            continuation.finish()
-            try await analyzer.finalizeAndFinishThroughEndOfInput()
-            _ = try await reader.value
-            try? handle.close()
-            print(String(format: "Stopped. Peak input level: %.3f%@", peak, peak == 0 ? " (silence: nothing was playing, or the permission is missing)" : ""))
+            print("Stopped. Peak input level: " + levels.joined(separator: ", ") + note)
         } catch {
             fail("\(type(of: error)): \(error)")
         }

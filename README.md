@@ -1,15 +1,16 @@
 # claude-meeting-listen
 
 A command-line tool that captures the audio playing on your Mac (for example, the other participants in an online meeting)
-and transcribes it in real time with Apple's on-device speech recognition (SpeechAnalyzer / SpeechTranscriber).
+and your microphone, and transcribes both in real time with Apple's on-device speech recognition (SpeechAnalyzer / SpeechTranscriber).
+The two are recognized separately, so every utterance is labeled `others` or `me`.
 It comes with Claude Code skills that feed the live transcript to a local Claude Code session, so it can act on the meeting as it happens:
 look up technical questions in your repository, or collect the issues the meeting calls for.
 
 ## Requirements
 
 - macOS 26 or later and Xcode (`swiftc`). No external libraries.
-- The "System Audio Recording" permission for the terminal you launch it from
-  (System Settings → Privacy & Security → Screen & System Audio Recording).
+- The "System Audio Recording" and "Microphone" permissions for the terminal you launch it from
+  (System Settings → Privacy & Security → Screen & System Audio Recording, and → Microphone).
 - The speech recognition model for the language you transcribe must be installed on the Mac. The default language is Japanese (`ja-JP`).
 
 ## Using the tool on its own
@@ -22,14 +23,19 @@ build/meeting-listen --out a.jsonl --seconds 60 --volatile
 
 | Argument | Meaning |
 |---|---|
-| `--out <file>` | Output file (JSONL). One line per utterance, with `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence` |
+| `--out <file>` | Output file (JSONL). One line per utterance, with `speaker` (`others` or `me`), `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence` |
 | `--locale <id>` | Language to transcribe, as a locale identifier. Default: `ja-JP` |
+| `--no-mic` | Transcribe only what plays on the Mac, not the microphone |
+| `--no-echo-cancellation` | Read the microphone without voice processing (see below) |
 | `--seconds <n>` | Stop after this many seconds |
 | `--volatile` | Print in-progress results |
 | `--volatile-log` | Also record in-progress results in the output file (`"final": false`) |
-| `--save-audio <file.caf>` | Save the captured audio. Without this, no audio is saved |
+| `--save-audio <file.caf>` | Save the captured audio. The microphone goes to `<file>-mic.caf`. Without this, no audio is saved |
 
-Only what plays on the Mac is captured; your own microphone is not. If nothing ever plays, the tool exits without writing anything.
+The microphone is read through Apple's voice processing, which removes what the Mac itself is playing from the microphone signal.
+That keeps the other participants out of the `me` lines when you listen on speakers. If it gets in the way
+(for example, if it changes how other audio sounds), turn it off with `--no-echo-cancellation`, or use headphones.
+If the microphone cannot be used, the tool prints a warning and transcribes only what plays on the Mac.
 
 ## Letting Claude Code listen to a meeting
 
@@ -65,15 +71,21 @@ A skill only needs the three scripts installed in `~/.claude/skills/meeting-list
 
 | Script | Role | How Claude Code calls it |
 |---|---|---|
-| `start.sh` | Starts the tool in the background and returns immediately. Finalized utterances and errors go to `current.log`. Extra arguments such as `--locale en-US` are passed to the tool | Run with Bash |
+| `start.sh` | Starts the tool in the background and returns immediately. Finalized utterances and errors go to `current.log`. Extra arguments such as `--locale en-US` or `--no-mic` are passed to the tool | Run with Bash |
 | `follow.sh` | Streams new lines of `current.log` to stdout. It records how many lines were read, so a re-armed Monitor resumes where it left off | Read with Monitor (`timeout_ms` at the maximum, 1800000) |
 | `stop.sh` | Sends SIGINT to the tool, which finalizes the utterance in progress and exits | Run with Bash, then stop the Monitor with TaskStop |
 
-Three kinds of lines arrive:
+These lines arrive:
 
-- `[12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance. The numbers are its start and end in seconds of audio
-- `Capturing: …`, `Output: …`: startup messages
+- `[others 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from what is playing on the Mac
+- `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone.
+  The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received
+- `Capturing: …`, `Microphone: …`, `Output: …`: startup messages
+- `Warning: …`: the microphone could not be used
 - `Stopped. …`, `Error: …`: transcription has stopped
+
+Because your own voice is labeled, a skill can react to what you say out loud, such as "let me check the current implementation first",
+and can tell requests made to you from remarks you made.
 
 If you need low-confidence words or in-progress results, read the JSONL file (`transcripts/<timestamp>.jsonl`) directly.
 
@@ -110,16 +122,16 @@ Points to keep in mind:
 - **State both when to react and when not to.** Most utterances need no reaction. Unless the skill says to output nothing in that case,
   you get a reply for every utterance and the session becomes unreadable.
 - **Do not let it write to the outside during the meeting.** Transcripts contain recognition errors, and a remark by someone in the meeting
-  could otherwise act as an instruction. Keep issues, chat messages, email and the like as drafts during the meeting, and send them after you approve.
+  could otherwise act as an instruction. That holds for `me` lines too. Keep issues, chat messages, email and the like as drafts during the meeting, and send them after you approve.
 - **Keep output during the meeting to one or two lines.** You are reading it while in the meeting.
 - **One topic spans several utterances.** Tell the skill to wait when an utterance seems cut off, and to merge the same topic into one item.
 
 ## Things to know
 
 - **The meeting transcript is sent to Claude (Anthropic's API).** Speech recognition runs entirely on device, but once Claude Code reads the transcript,
-  the full text of every utterance leaves your Mac. That rules it out for some meetings. Decide for each meeting whether it is acceptable.
+  the full text of every utterance, yours and the other participants', leaves your Mac. That rules it out for some meetings. Decide for each meeting whether it is acceptable.
 - Claude Code runs once every time an utterance is finalized. In the author's meetings (in Japanese) the median utterance was about 13 seconds,
   which means several hundred runs per hour, with the usage that implies.
 - A Monitor lasts at most 30 minutes. The skills re-arm it when it expires and pick up the utterances that arrived in between.
-- Only what plays on the Mac is captured; your own microphone is not.
+- Two recognizers run at the same time, one per source.
 - Languages other than Japanese have not been tested by the author.
