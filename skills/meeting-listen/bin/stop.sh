@@ -1,7 +1,7 @@
 #!/bin/sh
-# 文字起こしを止める。SIGINT を送ると、認識中の発話を確定させてから終了する。
+# Stops the transcriber. On SIGINT it finalizes the utterance in progress and then exits.
 if pkill -INT -x meeting-listen; then
-    echo "文字起こしを止めました"
+    echo "Transcription stopped"
 else
-    echo "文字起こしは動いていません"
+    echo "The transcriber is not running"
 fi

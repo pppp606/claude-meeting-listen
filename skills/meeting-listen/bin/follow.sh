@@ -1,6 +1,6 @@
 #!/bin/sh
-# current.log に追記された行を、1行ずつ標準出力に流す（Claude Code の Monitor で読む）。
-# 読んだ行数を current.offset に残すので、Monitor を張り直しても続きから読める。
+# Streams lines appended to current.log to stdout, one at a time (read by Claude Code's Monitor tool).
+# The number of lines already read is kept in current.offset, so a re-armed Monitor resumes where it left off.
 dir="${MEETING_LISTEN_DIR:-$HOME/.local/share/meeting-listen}"
 log="$dir/current.log"
 state="$dir/current.offset"

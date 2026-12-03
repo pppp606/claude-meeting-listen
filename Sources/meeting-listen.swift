@@ -1,9 +1,11 @@
-// Mac 内で鳴っている音声（会議アプリの相手の声など）を取り込み、Apple の音声認識でリアルタイムに文字起こしする。
-// 既定では音声を保存しない。確定した文字起こしだけを、時刻つきでファイルに追記する。
-// --save-audio <ファイル.caf> を付けたときだけ、取り込んだ音声（認識用に変換したもの）を保存する。
-// 使い方: meeting-listen [--out <出力ファイル>] [--seconds <秒数>] [--volatile] [--volatile-log] [--save-audio <ファイル.caf>]
-// --volatile: 暫定の結果を画面に表示する。--volatile-log: 暫定の結果も出力ファイルに記録する（"final": false）。
-// 終了は Ctrl+C。初回は「システムオーディオの録音」の許可を求められる。
+// Captures the audio playing on this Mac (for example, the other participants in a meeting app)
+// and transcribes it in real time with Apple's on-device speech recognition.
+// Audio is not saved by default. Only finalized utterances are appended to a file, with timestamps.
+// Usage: meeting-listen [--out <file>] [--locale <id>] [--seconds <n>] [--volatile] [--volatile-log] [--save-audio <file.caf>]
+// --locale: language to transcribe, as a locale identifier (default: ja-JP).
+// --volatile: print in-progress results. --volatile-log: also record them in the output file ("final": false).
+// --save-audio: also save the captured audio (as converted for recognition).
+// Stop with Ctrl+C. The first run asks for the "System Audio Recording" permission.
 import AVFAudio
 import CoreAudio
 import CoreMedia
@@ -11,15 +13,15 @@ import Foundation
 import Speech
 
 func fail(_ message: String) -> Never {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    FileHandle.standardError.write(Data(("Error: " + message + "\n").utf8))
     exit(1)
 }
 
 func check(_ status: OSStatus, _ what: String) {
-    if status != noErr { fail("\(what) に失敗しました（OSStatus \(status)）") }
+    if status != noErr { fail("failed to \(what) (OSStatus \(status))") }
 }
 
-/// 音声の取り込み口（タップ）と、それを読むための集約デバイス。
+/// The audio tap and the aggregate device used to read from it.
 final class SystemAudioTap {
     private(set) var tapID = AudioObjectID(kAudioObjectUnknown)
     private(set) var deviceID = AudioObjectID(kAudioObjectUnknown)
@@ -27,12 +29,12 @@ final class SystemAudioTap {
     private(set) var format: AVAudioFormat!
 
     func start(handler: @escaping (AVAudioPCMBuffer) -> Void) {
-        // Mac 全体の出力をモノラルにまとめて取り込む。元の音はそのまま鳴らす。
+        // Capture the whole system output mixed down to mono. Playback is left untouched.
         let description = CATapDescription(monoGlobalTapButExcludeProcesses: [])
         description.name = "meeting-listen"
         description.isPrivate = true
         description.muteBehavior = .unmuted
-        check(AudioHardwareCreateProcessTap(description, &tapID), "音声の取り込み口の作成")
+        check(AudioHardwareCreateProcessTap(description, &tapID), "create the audio tap")
 
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal,
@@ -40,8 +42,8 @@ final class SystemAudioTap {
         )
         var streamDescription = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        check(AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &streamDescription), "音声の形式の取得")
-        guard let format = AVAudioFormat(streamDescription: &streamDescription) else { fail("音声の形式を解釈できません") }
+        check(AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &streamDescription), "read the tap format")
+        guard let format = AVAudioFormat(streamDescription: &streamDescription) else { fail("cannot interpret the tap format") }
         self.format = format
 
         let aggregate: [String: Any] = [
@@ -52,7 +54,7 @@ final class SystemAudioTap {
             kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString]],
         ]
-        check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &deviceID), "集約デバイスの作成")
+        check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &deviceID), "create the aggregate device")
 
         let queue = DispatchQueue(label: "meeting-listen.tap")
         check(AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, queue) { _, input, _, _, _ in
@@ -67,8 +69,8 @@ final class SystemAudioTap {
                 if let src = a.mData, let dst = b.mData { memcpy(dst, src, Int(min(a.mDataByteSize, b.mDataByteSize))) }
             }
             handler(copy)
-        }, "音声の読み取りの登録")
-        check(AudioDeviceStart(deviceID, procID), "音声の取り込みの開始")
+        }, "register the audio reader")
+        check(AudioDeviceStart(deviceID, procID), "start capturing audio")
     }
 
     func stop() {
@@ -91,15 +93,16 @@ struct TranscribeSystemAudio {
         while let argument = iterator.next() {
             if argument == "--volatile" || argument == "--volatile-log" { flags.insert(String(argument.dropFirst(2))) } else if argument.hasPrefix("--"), let value = iterator.next() {
                 options[String(argument.dropFirst(2))] = value
-            } else { fail("不明な引数: \(argument)") }
+            } else { fail("unknown argument: \(argument)") }
         }
         let stamp = DateFormatter()
         stamp.dateFormat = "yyyyMMdd-HHmmss"
         let outPath = options["out"] ?? "transcripts/\(stamp.string(from: Date())).jsonl"
         let seconds = options["seconds"].flatMap(Double.init)
+        let localeID = options["locale"] ?? "ja-JP"
 
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: "ja-JP")) else {
-            fail("日本語は SpeechTranscriber の対応言語にありません")
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeID)) else {
+            fail("SpeechTranscriber does not support the locale \(localeID)")
         }
         let transcriber = SpeechTranscriber(
             locale: locale, transcriptionOptions: [],
@@ -108,10 +111,10 @@ struct TranscribeSystemAudio {
         )
         do {
             if try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) != nil {
-                fail("日本語の音声認識モデルのダウンロードが必要です。")
+                fail("the speech recognition model for \(localeID) is not installed; download it first")
             }
             guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-                fail("音声認識が受け付ける音声の形式を取得できません")
+                fail("cannot determine the audio format the recognizer accepts")
             }
 
             let (inputs, continuation) = AsyncStream<AnalyzerInput>.makeStream()
@@ -124,7 +127,7 @@ struct TranscribeSystemAudio {
                     forWriting: URL(fileURLWithPath: audioPath), settings: analyzerFormat.settings,
                     commonFormat: analyzerFormat.commonFormat, interleaved: analyzerFormat.isInterleaved
                 )
-                print("音声を保存します: \(audioPath)")
+                print("Saving audio: \(audioPath)")
             }
             let tap = SystemAudioTap()
             nonisolated(unsafe) var converter: AVAudioConverter?
@@ -153,14 +156,14 @@ struct TranscribeSystemAudio {
                     continuation.yield(AnalyzerInput(buffer: output))
                 }
             }
-            print("取り込み中: \(tap.format.sampleRate)Hz \(tap.format.channelCount)ch → 認識用 \(analyzerFormat.sampleRate)Hz")
-            print("出力: \(outPath)（Ctrl+C で終了）")
+            print("Capturing: \(tap.format.sampleRate) Hz, \(tap.format.channelCount) ch -> \(analyzerFormat.sampleRate) Hz for recognition (\(localeID))")
+            print("Output: \(outPath) (Ctrl+C to stop)")
 
             try? FileManager.default.createDirectory(
                 atPath: (outPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true
             )
             FileManager.default.createFile(atPath: outPath, contents: nil)
-            guard let handle = FileHandle(forWritingAtPath: outPath) else { fail("書き込めません: \(outPath)") }
+            guard let handle = FileHandle(forWritingAtPath: outPath) else { fail("cannot write to \(outPath)") }
             let showVolatile = flags.contains("volatile")
             let logVolatile = flags.contains("volatile-log")
             let started = Date()
@@ -195,7 +198,7 @@ struct TranscribeSystemAudio {
                     if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) {
                         handle.write(data + Data("\n".utf8))
                     }
-                    print(String(format: "[%.1f-%.1f 受信%.1fs] %@", result.range.start.seconds, result.range.end.seconds,
+                    print(String(format: "[%.1f-%.1f recv %.1fs] %@", result.range.start.seconds, result.range.end.seconds,
                                  Date().timeIntervalSince(started), text))
                 }
             }
@@ -214,19 +217,19 @@ struct TranscribeSystemAudio {
             for await _ in stops { break }
 
             tap.stop()
-            audioFile = nil  // ファイルを閉じる
+            audioFile = nil  // closes the file
             if receivedBuffers == 0 {
-                // 音が一度も鳴らないと音声は届かない。そのまま認識の終了処理を呼ぶと返ってこないので、ここで終える
-                print("終了。音声は一度も届きませんでした（音が鳴っていないか、「システムオーディオの録音」の許可がありません）")
+                // No buffers arrive if nothing ever played. Finalizing the analyzer then never returns, so stop here.
+                print("Stopped. No audio was received (nothing was playing, or the System Audio Recording permission is missing).")
                 exit(0)
             }
             continuation.finish()
             try await analyzer.finalizeAndFinishThroughEndOfInput()
             _ = try await reader.value
             try? handle.close()
-            print(String(format: "終了。入力の最大振幅: %.3f%@", peak, peak == 0 ? "（無音。許可がないか、音が鳴っていません）" : ""))
+            print(String(format: "Stopped. Peak input level: %.3f%@", peak, peak == 0 ? " (silence: nothing was playing, or the permission is missing)" : ""))
         } catch {
-            fail("失敗: \(type(of: error)): \(error)")
+            fail("\(type(of: error)): \(error)")
         }
     }
 }

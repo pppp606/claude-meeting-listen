@@ -8,8 +8,8 @@ build/meeting-listen: Sources/meeting-listen.swift
 	mkdir -p build
 	swiftc -O -parse-as-library Sources/meeting-listen.swift -o build/meeting-listen
 
-# Claude Code の個人用スキルとして入れる（どのリポジトリで起動した Claude Code からも使える）
-# 文字起こしのツールとスクリプトは meeting-listen に置き、ほかのスキルもそこを参照する
+# Installs the skills as personal Claude Code skills (available from any repository).
+# The transcriber and its scripts live under meeting-listen; the other skills refer to them there.
 install: build
 	mkdir -p $(SKILLS_DIR)/meeting-listen/bin $(SKILLS_DIR)/meeting-issues
 	cp skills/meeting-listen/SKILL.md $(SKILLS_DIR)/meeting-listen/SKILL.md
