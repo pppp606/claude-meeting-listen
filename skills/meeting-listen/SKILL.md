@@ -15,12 +15,16 @@ The scripts are in `~/.claude/skills/meeting-listen/bin/`.
 1. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash. It keeps running in the background and returns immediately.
    The transcription language defaults to Japanese. For another language, pass a locale: `start.sh --locale en-US`.
    If the user does not want their microphone transcribed, pass `--no-mic`.
-2. Read `~/.claude/skills/meeting-listen/bin/follow.sh --interval 30 --trigger '<regex>'` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
-   - `--interval 30` holds utterances back and delivers them together every 30 seconds, so you run once per batch and not once per utterance.
-     Use the interval the user asks for if they want fewer runs (longer) or faster answers (shorter).
-   - `--trigger` is an extended regex. A `me` utterance that matches is delivered immediately, together with everything held back.
+2. Read `~/.claude/skills/meeting-listen/bin/follow.sh --default-interval 30 --default-trigger '<regex>'` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
+   - Utterances are held back and delivered together once per interval, so you run once per batch and not once per utterance.
+     `--default-interval 30` is this skill's default, in seconds.
+   - `--default-trigger` is an extended regex. A `me` utterance that matches is delivered immediately, together with everything held back.
      Write it for the phrases the user would say out loud to ask for a lookup, in the transcription language.
-     Japanese: `調べ|確認し|どうなって`. English: `look (it|that|this) up|let me check|I'll check`. If the user tells you their own phrase, use that.
+     Japanese: `調べ|確認し|どうなって`. English: `look (it|that|this) up|let me check|I'll check`.
+   - **The user can choose both.** If they gave an interval when starting this skill (`/meeting-listen 60`, "every two minutes"),
+     add `--interval <seconds>`. If they gave their own phrase, add `--trigger '<regex>'`. Add these only when the user asked:
+     without them, the user's standing settings (`MEETING_LISTEN_INTERVAL`, `MEETING_LISTEN_TRIGGER`) apply, and then this skill's defaults.
+   - If the user asks to change the interval during the meeting, stop the Monitor with TaskStop and start it again with the new `--interval`. Nothing is lost.
 3. Tell the user in one line that you are listening.
 
 When the Monitor expires, re-arm it with the same command. The read position is recorded, so utterances that arrived in the gap are delivered too.
@@ -33,6 +37,7 @@ One notification usually carries several lines: the utterances of the last inter
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone, that is, the user.
   The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received.
 - `Capturing: …`, `Microphone: …`, `Output: …`: startup messages. Nothing to do.
+- `Delivering every N seconds …`: the interval and trigger in effect. Include the interval in the one line you tell the user at the start.
 - `Warning: …`: the microphone could not be used, so only `others` lines will arrive. Tell the user once.
 - `Stopped. …`, `Error: …`: transcription has stopped. Tell the user and stop the Monitor with TaskStop.
 

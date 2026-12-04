@@ -76,23 +76,46 @@ A skill only needs the three scripts installed in `~/.claude/skills/meeting-list
 | `follow.sh` | Prints new lines of `current.log` in batches. It records how many lines were delivered, so a re-armed Monitor resumes where it left off | Read with Monitor (`timeout_ms` at the maximum, 1800000) |
 | `stop.sh` | Sends SIGINT to the tool, which finalizes the utterance in progress and exits | Run with Bash, then stop the Monitor with TaskStop |
 
-`follow.sh` takes two options that set how often Claude Code runs:
+Two settings decide how often Claude Code runs:
+
+- **Interval**: how many seconds to collect utterances before delivering them. With 0, every utterance is delivered at once.
+- **Trigger**: an extended regex. A `me` utterance that matches is delivered immediately, with everything held back so far.
+  Use it for what you say out loud when you want a lookup, such as `let me check`.
+
+Startup messages, warnings, errors, and the final `Stopped.` line are always delivered immediately.
+
+### Choosing the interval
+
+You do not have to set anything: `/meeting-listen` delivers every 30 seconds with a trigger for lookup phrases, and `/meeting-issues` every 120 seconds.
+To choose your own, use either of these. The first one that applies wins.
+
+| How | Example | Applies to |
+|---|---|---|
+| Say it when you start the skill | `/meeting-listen 60`, or "listen to the meeting, every two minutes" | That meeting |
+| Environment variables | `MEETING_LISTEN_INTERVAL=60`, `MEETING_LISTEN_TRIGGER='let me check'` | Every meeting, both skills |
+
+Set the environment variables in your shell profile, or under `env` in `~/.claude/settings.json`:
+
+```json
+{ "env": { "MEETING_LISTEN_INTERVAL": "60" } }
+```
+
+You can also ask Claude Code to change the interval in the middle of a meeting. The first notification of a session
+(`Delivering every N seconds …`) shows what is in effect.
+
+In a skill of your own, `follow.sh` takes these as options:
 
 | Option | Meaning |
 |---|---|
-| `--interval <seconds>` | How long to collect utterances before delivering them. Default: 30. With 0, every utterance is delivered at once |
-| `--trigger <regex>` | A `me` utterance that matches this extended regex is delivered immediately, with everything held back so far. Use it for what you say out loud when you want a lookup, such as `let me check` |
-
-Startup messages, warnings, errors, and the final `Stopped.` line are always delivered immediately.
-`/meeting-listen` uses 30 seconds with a trigger; `/meeting-issues` uses 120 seconds. To change that, tell Claude Code the interval you want
-when you start the skill, or edit the skill.
+| `--interval <seconds>`, `--trigger <regex>` | What the user asked for when starting the skill. Overrides the environment variables |
+| `--default-interval <seconds>`, `--default-trigger <regex>` | The skill's own defaults, used when the user set nothing. Without them: 30 seconds, no trigger |
 
 These lines arrive:
 
 - `[others 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from what is playing on the Mac
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone.
   The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received
-- `Capturing: …`, `Microphone: …`, `Output: …`: startup messages
+- `Capturing: …`, `Microphone: …`, `Output: …`, `Delivering every …`: startup messages
 - `Warning: …`: the microphone could not be used
 - `Stopped. …`, `Error: …`: transcription has stopped
 
@@ -115,7 +138,8 @@ description: <What it listens for and what it does. What kind of request should 
 
 ## Starting
 1. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash.
-2. Read `~/.claude/skills/meeting-listen/bin/follow.sh --interval 30` with Monitor, `timeout_ms` 1800000. Re-arm it with the same command when it expires.
+2. Read `~/.claude/skills/meeting-listen/bin/follow.sh --default-interval 30` with Monitor, `timeout_ms` 1800000. Re-arm it with the same command when it expires.
+   If the user gave an interval when starting the skill, add `--interval <seconds>`.
 
 ## When utterances arrive
 <Which utterances to react to. State that nothing is output otherwise.>

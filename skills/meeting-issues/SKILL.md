@@ -16,9 +16,13 @@ The scripts that deliver the transcript are in `~/.claude/skills/meeting-listen/
 2. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash. It keeps running in the background and returns immediately.
    The transcription language defaults to Japanese. For another language, pass a locale: `start.sh --locale en-US`.
    If the user does not want their microphone transcribed, pass `--no-mic`.
-3. Read `~/.claude/skills/meeting-listen/bin/follow.sh --interval 120` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
-   `--interval 120` holds utterances back and delivers them together every two minutes, so you run once per batch and not once per utterance.
-   Drafts are not urgent, so a long interval is fine. Use the interval the user asks for if they want a different one.
+3. Read `~/.claude/skills/meeting-listen/bin/follow.sh --default-interval 120 --default-trigger ''` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
+   - Utterances are held back and delivered together once per interval, so you run once per batch and not once per utterance.
+     `--default-interval 120` is this skill's default, in seconds. Drafts are not urgent, so it is long, and there is no trigger phrase.
+   - **The user can choose the interval.** If they gave one when starting this skill (`/meeting-issues 300`, "every five minutes"),
+     add `--interval <seconds>`. Add it only when the user asked: without it, the user's standing setting (`MEETING_LISTEN_INTERVAL`) applies,
+     and then this skill's default.
+   - If the user asks to change the interval during the meeting, stop the Monitor with TaskStop and start it again with the new `--interval`. Nothing is lost.
 4. Tell the user in one line that you are listening and that issues will be created only after they confirm them at the end.
 
 When the Monitor expires, re-arm it with the same command. The read position is recorded, so utterances that arrived in the gap are delivered too.
@@ -31,6 +35,7 @@ One notification usually carries several lines: the utterances of the last inter
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone, that is, the user.
   The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received.
 - `Capturing: …`, `Microphone: …`, `Output: …`: startup messages. Nothing to do.
+- `Delivering every N seconds …`: the interval in effect. Include it in the one line you tell the user at the start.
 - `Warning: …`: the microphone could not be used, so only `others` lines will arrive. Tell the user once.
 - `Stopped. …`, `Error: …`: transcription has stopped. Tell the user and go to "Finishing".
 

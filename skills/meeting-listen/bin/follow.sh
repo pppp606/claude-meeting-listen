@@ -3,22 +3,46 @@
 # Utterances are held back and delivered together, at most once per interval, so that Claude Code
 # runs once per batch instead of once per utterance.
 #
-# Usage: follow.sh [--interval <seconds>] [--trigger <regex>]
-#   --interval  How long to collect utterances before delivering them. Default: 30. 0 delivers every line at once.
+# Usage: follow.sh [--interval <seconds>] [--trigger <regex>] [--default-interval <seconds>] [--default-trigger <regex>]
+#   --interval  How long to collect utterances before delivering them. 0 delivers every line at once.
 #   --trigger   Extended regex. A "me" utterance that matches is delivered immediately, with everything held back so far.
+#
+# Each setting is taken from the first of these that is given:
+#   1. --interval / --trigger                               what the user asked for when starting the skill
+#   2. MEETING_LISTEN_INTERVAL / MEETING_LISTEN_TRIGGER      the user's standing preference (environment variables)
+#   3. --default-interval / --default-trigger               the skill's own default
+#   4. 30 seconds, no trigger
 #
 # Lines that are not utterances (startup messages, warnings, errors, the final "Stopped." line) are delivered immediately.
 # The number of delivered lines is kept in current.offset, so a re-armed Monitor resumes where it left off
 # and nothing held back is lost.
-interval=30
-trigger=""
+interval="${MEETING_LISTEN_INTERVAL-}"
+trigger="${MEETING_LISTEN_TRIGGER-}"
+trigger_set="${MEETING_LISTEN_TRIGGER+yes}"   # an empty MEETING_LISTEN_TRIGGER means "no trigger"
+explicit_interval=""
+explicit_trigger=""
+default_interval=30
+default_trigger=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --interval) interval="$2"; shift 2 ;;
-        --trigger) trigger="$2"; shift 2 ;;
-        *) echo "Error: unknown argument: $1" >&2; exit 1 ;;
+        --interval) explicit_interval="$2"; shift 2 ;;
+        --trigger) explicit_trigger="$2"; trigger_set=explicit; shift 2 ;;
+        --default-interval) default_interval="$2"; shift 2 ;;
+        --default-trigger) default_trigger="$2"; shift 2 ;;
+        *) echo "Error: unknown argument: $1"; exit 1 ;;
     esac
 done
+[ -n "$explicit_interval" ] && interval="$explicit_interval"
+[ -z "$interval" ] && interval="$default_interval"
+case "$trigger_set" in
+    explicit) trigger="$explicit_trigger" ;;
+    yes) ;;
+    *) trigger="$default_trigger" ;;
+esac
+case "$interval" in
+    ''|*[!0-9]*) echo "Error: the interval must be a whole number of seconds: $interval"; exit 1 ;;
+esac
+echo "Delivering every $interval seconds${trigger:+, immediately on a \"me\" utterance matching: $trigger}"
 
 dir="${MEETING_LISTEN_DIR:-$HOME/.local/share/meeting-listen}"
 log="$dir/current.log"
