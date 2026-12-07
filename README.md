@@ -169,6 +169,30 @@ That command gets the same input, and its output follows the indicator (`🔴 RE
 
 `make uninstall` puts the status line back as it was. To leave `settings.json` alone, run `make install STATUSLINE=no` and set it up by hand as above.
 
+## Showing the answers in a window instead (prototype)
+
+`meeting-panel` listens to the meeting without a Claude Code session and shows what Claude finds out in a small window
+(the pin button in its header keeps it in front of other windows):
+
+```sh
+~/.claude/skills/meeting-listen/bin/meeting-panel
+```
+
+The window first asks which repositories Claude may read: the current directory is filled in if it is a git repository,
+recently used ones are one click away, and **Add Folder…** adds others. Then it starts the transcriber if it is not running,
+reads the batches `follow.sh` delivers (after triage), and hands each one to a `claude -p --model sonnet` process that is
+kept running for the whole meeting. That claude works in a folder of its own (`~/.local/share/meeting-listen/panel`) and is
+given every chosen repository alike with `--add-dir`, so no repository comes first; each one's `CLAUDE.md` is read too
+(`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`). Each answer is a card, newest first, with
+**Copy** (the answer as Markdown) and **Look further** (the same claude goes deeper and adds what it finds to the card).
+Batches it decides are not worth an answer disappear. Quitting the window stops the transcriber if the window started it.
+
+- The investigating claude may only read: `Read`, `Grep`, `Glob`, `ls`, and git through `repo-git.sh`, which runs read-only
+  subcommands (`log`, `show`, `blame`, `grep`, `diff`, …) in the chosen repositories only. Anything else is refused without asking.
+- Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--model <model>`, `--language <language>` (of the answers, default Japanese), `--locale <locale>` (for the transcriber),
+  and `--interval`, `--trigger`, `--triage-model`, `--no-triage` for `follow.sh`.
+- `--replay <file>` delivers batches from a file (separated by blank lines) instead of listening, and `--sample` shows made-up cards; both are for trying the window out.
+
 ## Writing your own skill
 
 What Claude Code does with a meeting is decided entirely by the text of the skill. The quickest way is to copy
