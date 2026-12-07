@@ -21,9 +21,13 @@ The scripts are in `~/.claude/skills/meeting-listen/bin/`.
    - `--default-trigger` is an extended regex. A `me` utterance that matches is delivered immediately, together with everything held back.
      Write it for the phrases the user would say out loud to ask for a lookup, in the transcription language.
      Japanese: `調べ|確認し|どうなって`. English: `look (it|that|this) up|let me check|I'll check`.
-   - **The user can choose both.** If they gave an interval when starting this skill (`/meeting-listen 60`, "every two minutes"),
-     add `--interval <seconds>`. If they gave their own phrase, add `--trigger '<regex>'`. Add these only when the user asked:
-     without them, the user's standing settings (`MEETING_LISTEN_INTERVAL`, `MEETING_LISTEN_TRIGGER`) apply, and then this skill's defaults.
+   - Before a batch is delivered, a cheaper model (Haiku by default) decides whether it holds anything worth looking into,
+     and only those batches reach you. Batches with a `me` utterance that matches the trigger skip this and always arrive.
+   - **The user can choose all three.** If they gave an interval when starting this skill (`/meeting-listen 60`, "every two minutes"),
+     add `--interval <seconds>`. If they gave their own phrase, add `--trigger '<regex>'`.
+     If they want every batch delivered without that check, add `--no-triage`; for another model, `--triage-model <model>`.
+     Add these only when the user asked: without them, the user's standing settings
+     (`MEETING_LISTEN_INTERVAL`, `MEETING_LISTEN_TRIGGER`, `MEETING_LISTEN_TRIAGE_MODEL`) apply, and then this skill's defaults.
    - If the user asks to change the interval during the meeting, stop the Monitor with TaskStop and start it again with the new `--interval`. Nothing is lost.
 3. Tell the user in one line that you are listening.
 
@@ -32,16 +36,23 @@ When the Monitor expires, re-arm it with the same command. The read position is 
 ## Lines you receive
 
 One notification usually carries several lines: the utterances of the last interval, in order. Read them as one stretch of conversation and decide once.
+When batches were held back because they did not look worth investigating, the utterances of the last few minutes among them
+come first in the next notification, so that you can follow the conversation. They are context: the question is usually near the end.
 
 - `[others 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from what is playing on the Mac, that is, the other participants.
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone, that is, the user.
   The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received.
 - `Capturing: …`, `Microphone: …`, `Output: …`: startup messages. Nothing to do.
-- `Delivering every N seconds …`: the interval and trigger in effect. Include the interval in the one line you tell the user at the start.
+- `Delivering every N seconds …`: the interval, trigger, and triage model in effect. Include the interval in the one line you tell the user at the start.
 - `Warning: …`: the microphone could not be used, so only `others` lines will arrive. Tell the user once.
 - `Stopped. …`, `Error: …`: transcription has stopped. Tell the user and stop the Monitor with TaskStop.
 
 ## Deciding what to do with an utterance
+
+With triage on (the default), the cheaper model has already applied the rules below, and anything it delivers is in principle something to investigate.
+Re-check briefly, for example that the meeting has not already answered the question or that you have not answered it before, and then investigate.
+With `--no-triage`, apply the rules yourself to every batch.
+The triage model is told the same rules; if you change them here, change `triage_prompt` in `follow.sh` too.
 
 **Investigate** when both of these hold:
 

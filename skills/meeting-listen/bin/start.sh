@@ -10,6 +10,7 @@ if pgrep -x meeting-listen >/dev/null; then
 fi
 : > "$dir/current.log"
 echo 0 > "$dir/current.offset"
+echo 0 > "$dir/current.sent"
 out="$dir/transcripts/$(date +%Y%m%d-%H%M%S).jsonl"
 nohup "$(dirname "$0")/meeting-listen" --out "$out" "$@" >> "$dir/current.log" 2>&1 &
 echo "Transcription started: $out"

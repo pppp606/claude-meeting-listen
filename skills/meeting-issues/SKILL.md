@@ -16,9 +16,10 @@ The scripts that deliver the transcript are in `~/.claude/skills/meeting-listen/
 2. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash. It keeps running in the background and returns immediately.
    The transcription language defaults to Japanese. For another language, pass a locale: `start.sh --locale en-US`.
    If the user does not want their microphone transcribed, pass `--no-mic`.
-3. Read `~/.claude/skills/meeting-listen/bin/follow.sh --default-interval 120 --default-trigger ''` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
+3. Read `~/.claude/skills/meeting-listen/bin/follow.sh --default-interval 120 --default-trigger '' --no-triage` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
    - Utterances are held back and delivered together once per interval, so you run once per batch and not once per utterance.
      `--default-interval 120` is this skill's default, in seconds. Drafts are not urgent, so it is long, and there is no trigger phrase.
+     `--no-triage` turns off the check that meeting-listen uses to skip batches with nothing technical to look up: action items and agreements matter here too.
    - **The user can choose the interval.** If they gave one when starting this skill (`/meeting-issues 300`, "every five minutes"),
      add `--interval <seconds>`. Add it only when the user asked: without it, the user's standing setting (`MEETING_LISTEN_INTERVAL`) applies,
      and then this skill's default.

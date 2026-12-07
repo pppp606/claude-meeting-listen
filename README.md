@@ -78,23 +78,30 @@ A skill only needs the three scripts installed in `~/.claude/skills/meeting-list
 | `follow.sh` | Prints new lines of `current.log` in batches. It records how many lines were delivered, so a re-armed Monitor resumes where it left off | Read with Monitor (`timeout_ms` at the maximum, 1800000) |
 | `stop.sh` | Sends SIGINT to the tool, which finalizes the utterance in progress and exits | Run with Bash, then stop the Monitor with TaskStop |
 
-Two settings decide how often Claude Code runs:
+Three settings decide how often Claude Code runs:
 
 - **Interval**: how many seconds to collect utterances before delivering them. With 0, every utterance is delivered at once.
 - **Trigger**: an extended regex. A `me` utterance that matches is delivered immediately, with everything held back so far.
   Use it for what you say out loud when you want a lookup, such as `let me check`.
+- **Triage model**: before a batch of utterances is delivered, `follow.sh` asks a cheaper model (`claude -p --model haiku`, no tools)
+  whether it holds a technical question worth looking into, with the last three minutes of conversation as context. Only batches it says YES to are delivered.
+  Batches it says NO to are not lost: the next batch delivered brings the undelivered utterances of the last three minutes along.
+  A batch with a `me` utterance matching the trigger is delivered without asking. If the model fails, times out (20 seconds), or answers anything
+  but YES or NO, the batch is delivered. Each decision and its reason is appended to `~/.local/share/meeting-listen/triage.log`,
+  which helps when tuning the criteria (`triage_prompt` in `follow.sh`). Judging takes a few seconds, which delays delivery by that much.
+  Most of a meeting is small talk and facilitation, so this saves the main session from rereading the whole conversation to reply "nothing to look up".
 
 Startup messages, warnings, errors, and the final `Stopped.` line are always delivered immediately.
 
 ### Choosing the interval
 
-You do not have to set anything: `/meeting-listen` delivers every 30 seconds with a trigger for lookup phrases, and `/meeting-issues` every 120 seconds.
+You do not have to set anything: `/meeting-listen` delivers every 30 seconds with a trigger for lookup phrases and Haiku triage, and `/meeting-issues` every 120 seconds without triage.
 To choose your own, use either of these. The first one that applies wins.
 
 | How | Example | Applies to |
 |---|---|---|
-| Say it when you start the skill | `/meeting-listen 60`, or "listen to the meeting, every two minutes" | That meeting |
-| Environment variables | `MEETING_LISTEN_INTERVAL=60`, `MEETING_LISTEN_TRIGGER='let me check'` | Every meeting, both skills |
+| Say it when you start the skill | `/meeting-listen 60`, "listen to the meeting, every two minutes", "listen without triage" | That meeting |
+| Environment variables | `MEETING_LISTEN_INTERVAL=60`, `MEETING_LISTEN_TRIGGER='let me check'`, `MEETING_LISTEN_TRIAGE_MODEL=sonnet` (empty: no triage) | Every meeting, both skills (`/meeting-issues` never triages) |
 
 Set the environment variables in your shell profile, or under `env` in `~/.claude/settings.json`:
 
@@ -109,8 +116,10 @@ In a skill of your own, `follow.sh` takes these as options:
 
 | Option | Meaning |
 |---|---|
-| `--interval <seconds>`, `--trigger <regex>` | What the user asked for when starting the skill. Overrides the environment variables |
-| `--default-interval <seconds>`, `--default-trigger <regex>` | The skill's own defaults, used when the user set nothing. Without them: 30 seconds, no trigger |
+| `--interval <seconds>`, `--trigger <regex>`, `--triage-model <model>`, `--no-triage` | What the user asked for when starting the skill. Overrides the environment variables |
+| `--default-interval <seconds>`, `--default-trigger <regex>` | The skill's own defaults, used when the user set nothing. Without them: 30 seconds, no trigger, triage with haiku |
+
+The triage criteria are meeting-listen's (technical questions to look up). A skill that reacts to anything else should pass `--no-triage`.
 
 These lines arrive:
 
