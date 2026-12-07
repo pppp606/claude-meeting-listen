@@ -11,7 +11,9 @@ look up technical questions in your repository, or collect the issues the meetin
 - macOS 26 or later and Xcode (`swiftc`). No external libraries.
 - The "System Audio Recording" and "Microphone" permissions for the terminal you launch it from
   (System Settings → Privacy & Security → Screen & System Audio Recording, and → Microphone).
-- The speech recognition model for the language you transcribe must be installed on the Mac. The default language is Japanese (`ja-JP`).
+- The speech recognition model for the language you transcribe. The default language is Japanese (`ja-JP`).
+  This is not the dictation language you add in System Settings, and System Settings cannot install it:
+  the tool downloads it on the first run (`Downloading the speech recognition model …`), which needs a network connection.
 
 ## Using the tool on its own
 

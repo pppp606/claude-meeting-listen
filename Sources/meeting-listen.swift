@@ -275,8 +275,29 @@ struct MeetingListen {
         }
         do {
             let probe = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
-            if try await AssetInventory.assetInstallationRequest(supporting: [probe]) != nil {
-                fail("the speech recognition model for \(localeID) is not installed; download it first")
+            // The transcription model is not the one System Settings installs for dictation.
+            // It can only be installed through AssetInventory, so download it here on first use.
+            // A request can come back even when the model is installed, so check the status first.
+            if await AssetInventory.status(forModules: [probe]) != .installed,
+               let request = try await AssetInventory.assetInstallationRequest(supporting: [probe]) {
+                print("Downloading the speech recognition model for \(localeID) (first run only) …")
+                let progress = request.progress
+                let report = Task {
+                    var last = -1
+                    while !Task.isCancelled {
+                        let percent = Int(progress.fractionCompleted * 100)
+                        if percent / 10 != last / 10 { print("Downloading: \(percent)%"); last = percent }
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                }
+                do {
+                    try await request.downloadAndInstall()
+                } catch {
+                    report.cancel()
+                    fail("could not download the speech recognition model for \(localeID): \(error)")
+                }
+                report.cancel()
+                print("Installed the speech recognition model for \(localeID)")
             }
             guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probe]) else {
                 fail("cannot determine the audio format the recognizer accepts")
