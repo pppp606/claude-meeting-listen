@@ -67,6 +67,7 @@ Output nothing for any other utterance.
 When the user says to stop, proceed in this order.
 
 1. Run `~/.claude/skills/meeting-listen/bin/stop.sh` and stop the Monitor with TaskStop.
+   Make sure with `pgrep -x meeting-listen` that nothing is left; if something is, run `pkill -KILL -x meeting-listen`.
 2. For each draft, check for an existing issue with the same content: `gh issue list --search "<keywords>" --state all`.
 3. Show the list of drafts, each with its title, body, and any possible duplicates.
 4. Ask the user which ones to create and what to change. Create **only the approved drafts** with `gh issue create`.

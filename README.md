@@ -76,7 +76,8 @@ A skill only needs the three scripts installed in `~/.claude/skills/meeting-list
 |---|---|---|
 | `start.sh` | Starts the tool in the background and returns immediately. Finalized utterances and errors go to `current.log`. Extra arguments such as `--locale en-US` or `--no-mic` are passed to the tool | Run with Bash |
 | `follow.sh` | Prints new lines of `current.log` in batches. It records how many lines were delivered, so a re-armed Monitor resumes where it left off | Read with Monitor (`timeout_ms` at the maximum, 1800000) |
-| `stop.sh` | Sends SIGINT to the tool, which finalizes the utterance in progress and exits | Run with Bash, then stop the Monitor with TaskStop |
+| `stop.sh` | Sends SIGINT to the tool, which finalizes the utterance in progress and exits. Waits up to 15 seconds for it to exit, then terminates it (SIGTERM, then SIGKILL) and says so | Run with Bash, then stop the Monitor with TaskStop |
+| `statusline.sh` | Prints `🔴 REC 12m · mic+Mac` while the tool is running, and nothing otherwise | Claude Code's `statusLine` (see below) |
 
 Three settings decide how often Claude Code runs:
 
@@ -134,6 +135,35 @@ Because your own voice is labeled, a skill can react to what you say out loud, s
 and can tell requests made to you from remarks you made.
 
 If you need low-confidence words or in-progress results, read the JSONL file (`transcripts/<timestamp>.jsonl`) directly.
+
+## Showing that it is recording
+
+The transcriber keeps capturing until it is stopped, also after the meeting has ended and after Claude Code has stopped receiving utterances
+(a Monitor that expires and is not re-armed does not stop it). So that you can see at all times whether it is running,
+`make install` adds this to `~/.claude/settings.json` (after backing it up next to it as `settings.json.<time>.bak`):
+
+```json
+{ "statusLine": { "type": "command", "command": "~/.claude/skills/meeting-listen/bin/statusline.sh", "refreshInterval": 5 } }
+```
+
+While the tool runs, the status line shows `🔴 REC 12m · mic+Mac` (`Mac only` without the microphone); otherwise it shows nothing.
+It is decided by whether the `meeting-listen` process exists, not by which script was run last.
+Claude Code reruns the command when a reply arrives and, with `refreshInterval`, every that many seconds,
+so starting or stopping shows up within about 5 seconds. Without `refreshInterval`, it changes only with Claude's next reply.
+
+If you already have a `statusLine`, `make install` moves its command to `MEETING_LISTEN_STATUSLINE_NEXT` and points `statusLine` at `statusline.sh`.
+That command gets the same input, and its output follows the indicator (`🔴 REC 12m · <your status line>`), or stands alone when not recording:
+
+```json
+{
+  "env": { "MEETING_LISTEN_STATUSLINE_NEXT": "~/.claude/statusline-command.sh" },
+  "statusLine": { "type": "command", "command": "~/.claude/skills/meeting-listen/bin/statusline.sh", "refreshInterval": 5 }
+}
+```
+
+`refreshInterval` reruns your own command that often too.
+
+`make uninstall` puts the status line back as it was. To leave `settings.json` alone, run `make install STATUSLINE=no` and set it up by hand as above.
 
 ## Writing your own skill
 

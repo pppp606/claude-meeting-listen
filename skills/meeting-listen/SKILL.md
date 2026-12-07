@@ -30,6 +30,15 @@ The scripts are in `~/.claude/skills/meeting-listen/bin/`.
      (`MEETING_LISTEN_INTERVAL`, `MEETING_LISTEN_TRIGGER`, `MEETING_LISTEN_TRIAGE_MODEL`) apply, and then this skill's defaults.
    - If the user asks to change the interval during the meeting, stop the Monitor with TaskStop and start it again with the new `--interval`. Nothing is lost.
 3. Tell the user in one line that you are listening.
+   Then read `~/.claude/settings.json`. If its `statusLine` does not run `~/.claude/skills/meeting-listen/bin/statusline.sh`,
+   (`make install` normally sets it up, unless it was run with `STATUSLINE=no`), suggest it once, in a few lines: the status line then shows `🔴 REC 12m · mic+Mac` for as long as the transcriber runs,
+   so the user notices when they forget to stop it. Do not edit the settings yourself; show what to add:
+   ```json
+   { "statusLine": { "type": "command", "command": "~/.claude/skills/meeting-listen/bin/statusline.sh", "refreshInterval": 5 } }
+   ```
+   If they already have a `statusLine`, its command goes in `"env": { "MEETING_LISTEN_STATUSLINE_NEXT": "<their command>" }`
+   and its output then follows the indicator. With `refreshInterval` the indicator changes within about 5 seconds of starting or stopping;
+   without it, only with your next reply.
 
 When the Monitor expires, re-arm it with the same command. The read position is recorded, so utterances that arrived in the gap are delivered too.
 
@@ -86,4 +95,6 @@ In those cases output nothing at all (do not write "nothing to report"). When in
 ## Stopping
 
 When the user says to stop, run `~/.claude/skills/meeting-listen/bin/stop.sh` and stop the Monitor with TaskStop.
+`stop.sh` waits for the transcriber to exit and terminates it if it does not. Then make sure with `pgrep -x meeting-listen`
+that nothing is left; if something is, run `pkill -KILL -x meeting-listen` and tell the user.
 The transcript stays in `~/.local/share/meeting-listen/transcripts/` as JSONL. If asked, summarize the key points and action items from it.
