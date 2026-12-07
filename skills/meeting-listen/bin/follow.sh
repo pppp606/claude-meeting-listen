@@ -28,6 +28,7 @@
 # without asking the model. Words of agreement ("なるほど", "確かに", "そうですね", "right") are not on the list: they can confirm
 # a claim made just before, which the model should see. The list and the minimum length depend on the transcription language, and can be replaced with
 # MEETING_LISTEN_FILLERS (comma-separated) and MEETING_LISTEN_FILLER_MIN_CHARS.
+# The triage model is one claude process kept running for the whole meeting and cleared after every answer (see triage_start).
 # Every decision is appended to triage.log.
 #
 # The number of lines read is kept in current.offset, and the number of lines up to which utterances were delivered
@@ -144,41 +145,126 @@ recv_of() {
     printf '%s' "$1" | sed -n 's/^\[[a-z]* [0-9.]*-[0-9.]* recv \([0-9.]*\)s\].*/\1/p'
 }
 
+# The triage model runs as one claude process that is kept running for the whole meeting, so that only the first batch
+# pays for starting it up and signing in (a few seconds). Messages go in through a named pipe, replies come out in
+# stream-json into a file. After each answer, /clear is sent, so that every batch is judged with nothing but what it is given.
+# If the process exits, does not answer in time, or fails, the batch is judged ERROR (and delivered), and a new process is
+# started for the next batch. The process reads its input from a pipe this script holds, so it also ends when this script ends.
+triage_res="$dir/triage.res"
+triage_pidfile="$dir/triage.pid"
+triage_pid=""
+clear_pending=0
+
+# Prints the text of the first reply in file $1 and exits 0; exits 2 if that reply is an error, 1 if there is no full reply yet.
+result_of='
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        o = json.loads(line)
+    except ValueError:
+        continue
+    if isinstance(o, dict) and o.get("type") == "result":
+        if o.get("is_error"):
+            print(str(o.get("result") or o.get("subtype") or "error").replace("\n", " ")[:80])
+            sys.exit(2)
+        sys.stdout.write(o.get("result") or "")
+        sys.exit(0)
+sys.exit(1)
+'
+
+# Closing the pipe ends the process; one that hangs is killed.
+triage_stop() {
+    exec 7>&- 2>/dev/null
+    if [ -n "$triage_pid" ]; then
+        sleep 0.2
+        kill "$triage_pid" 2>/dev/null
+    fi
+    triage_pid=""
+    clear_pending=0
+    rm -f "$triage_res" "$triage_pidfile"
+}
+
+triage_start() {
+    local tries=0
+    rm -f "$triage_res" "$triage_pidfile"
+    : > "$triage_res"
+    # Run from the data folder so that no project's CLAUDE.md is read, with no tools or MCP servers.
+    # Slash commands stay enabled for /clear; what is sent never starts with a slash, apart from /clear itself.
+    exec 7> >(cd "$dir" && exec sh -c 'echo $$ > "$1"; shift; exec "$@"' sh "$triage_pidfile" \
+        claude -p --model "$triage_model" --tools "" --strict-mcp-config --no-session-persistence \
+        --input-format stream-json --output-format stream-json --verbose \
+        --system-prompt "$triage_prompt" >> "$triage_res" 2>/dev/null)
+    while [ ! -s "$triage_pidfile" ] && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
+    triage_pid=$(cat "$triage_pidfile" 2>/dev/null)
+    [ -n "$triage_pid" ] || { triage_stop; return 1; }
+}
+
+# Sends the text in file $1 (or the text $2) as a user message. Returns 1 if the process cannot be written to.
+triage_send() {
+    local message status
+    if [ -n "$1" ]; then
+        message=$(python3 -c 'import json, sys; print(json.dumps({"type": "user", "message": {"role": "user", "content": open(sys.argv[1], encoding="utf-8").read()}}, ensure_ascii=False))' "$1") || return 1
+    else
+        message=$(python3 -c 'import json, sys; print(json.dumps({"type": "user", "message": {"role": "user", "content": sys.argv[1]}}))' "$2") || return 1
+    fi
+    trap '' PIPE
+    printf '%s\n' "$message" >&7 2>/dev/null; status=$?
+    trap - PIPE
+    return $status
+}
+
+# Waits up to $1 seconds for the reply to the last message. Sets reply and returns 0, or sets failure and returns 1.
+triage_wait() {
+    local deadline=$((SECONDS + $1)) status
+    while :; do
+        if grep -q '"type":"result"' "$triage_res" 2>/dev/null; then
+            reply=$(python3 -c "$result_of" "$triage_res"); status=$?
+            if [ "$status" -eq 0 ]; then : > "$triage_res"; return 0; fi
+            if [ "$status" -eq 2 ]; then failure="error: $reply"; return 1; fi
+        fi
+        if ! kill -0 "$triage_pid" 2>/dev/null; then failure="the triage process exited"; return 1; fi
+        if [ "$SECONDS" -ge "$deadline" ]; then failure="timed out after $1 seconds"; return 1; fi
+        sleep 0.1
+    done
+}
+
 # Asks the triage model about the batch in file $1, with the earlier conversation in file $2.
 # Sets verdict (YES, NO or ERROR), reason and elapsed.
 triage() {
-    local input="$dir/triage.in" out="$dir/triage.out" pid watcher status answer started
+    local input="$dir/triage.in" answer started=$SECONDS
+    verdict=ERROR; reason=""
+    # The /clear sent after the last answer is normally done long before the next batch.
+    if [ -n "$triage_pid" ] && [ "$clear_pending" -eq 1 ]; then
+        if triage_wait 5; then clear_pending=0; else triage_stop; fi
+    fi
+    [ -n "$triage_pid" ] && ! kill -0 "$triage_pid" 2>/dev/null && triage_stop
+    if [ -z "$triage_pid" ] && ! triage_start; then
+        reason="cannot start the triage process"; elapsed=$((SECONDS - started)); return
+    fi
     {
+        echo "Judge the NEW BATCH in this transcript."
+        echo
         echo "EARLIER CONVERSATION (last $context_seconds seconds):"
         if [ -s "$2" ]; then cat "$2"; else echo "(none)"; fi
         echo
         echo "NEW BATCH:"
         cat "$1"
     } > "$input"
-    started=$SECONDS
-    # Run from the data folder so that no project's CLAUDE.md is read, with no tools, MCP servers or skills.
-    (cd "$dir" && exec claude -p --model "$triage_model" --tools "" --strict-mcp-config --disable-slash-commands \
-        --no-session-persistence --system-prompt "$triage_prompt" \
-        "Judge the NEW BATCH in the transcript on stdin." < "$input" > "$out" 2>/dev/null) &
-    pid=$!
-    (sleep "$triage_timeout"; kill "$pid" 2>/dev/null) &
-    watcher=$!
-    wait "$pid" 2>/dev/null; status=$?
-    kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
-    elapsed=$((SECONDS - started))
-    answer=$(sed -n '/[^[:space:]]/{p;q;}' "$out" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
-    reason=$(sed -n '/[^[:space:]]/p' "$out" | sed -n '2p' | tr -d '\r' | tr '\t' ' ')
-    if [ "$status" -ne 0 ]; then
-        verdict=ERROR
-        if [ "$elapsed" -ge "$triage_timeout" ]; then reason="timed out after $triage_timeout seconds"
-        else reason="exited with status $status"; fi
+    if ! triage_send "$input"; then
+        reason="cannot write to the triage process"; triage_stop
+    elif ! triage_wait "$triage_timeout"; then
+        reason=$failure; triage_stop
     else
+        answer=$(printf '%s\n' "$reply" | sed -n '/[^[:space:]]/{p;q;}' | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+        reason=$(printf '%s\n' "$reply" | sed -n '/[^[:space:]]/p' | sed -n '2p' | tr -d '\r' | tr '\t' ' ')
         case "$answer" in
             YES|NO) verdict=$answer ;;
-            *) verdict=ERROR; reason="unexpected answer: $(printf '%s' "$answer" | cut -c1-80)" ;;
+            *) reason="unexpected answer: $(printf '%s' "$answer" | cut -c1-80)" ;;
         esac
+        if triage_send "" /clear; then clear_pending=1; else triage_stop; fi
     fi
-    rm -f "$input" "$out"
+    elapsed=$((SECONDS - started))
+    rm -f "$input"
 }
 
 held=()
@@ -230,7 +316,12 @@ flush() {
 failures=0
 last=-1
 
-tail -n "+$((read_lines + 1))" -F "$log" 2>/dev/null | while true; do
+tail -n "+$((read_lines + 1))" -F "$log" 2>/dev/null | {
+# The bash that ships with macOS runs no EXIT trap here, so the triage process is stopped after the loop and on signals.
+trap 'triage_stop; exit 143' TERM
+trap 'triage_stop; exit 130' INT
+trap 'triage_stop; exit 129' HUP
+while true; do
     if IFS= read -r -t 1 line; then
         failures=0
         [ ${#held[@]} -eq 0 ] && first=$SECONDS
@@ -250,3 +341,5 @@ tail -n "+$((read_lines + 1))" -F "$log" 2>/dev/null | while true; do
     fi
     [ ${#held[@]} -gt 0 ] && [ $((SECONDS - first)) -ge "$interval" ] && flush
 done
+triage_stop
+}

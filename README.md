@@ -84,7 +84,7 @@ Three settings decide how often Claude Code runs:
 - **Interval**: how many seconds to collect utterances before delivering them. With 0, every utterance is delivered at once.
 - **Trigger**: an extended regex. A `me` utterance that matches is delivered immediately, with everything held back so far.
   Use it for what you say out loud when you want a lookup, such as `let me check`.
-- **Triage model**: before a batch of utterances is delivered, `follow.sh` asks a cheaper model (`claude -p --model haiku`, no tools)
+- **Triage model**: before a batch of utterances is delivered, `follow.sh` asks a cheaper model (`claude -p --model haiku`, no tools, kept running through the meeting and cleared with `/clear` after every answer)
   whether it holds a technical question worth looking into, with the last three minutes of conversation as context. Only batches it says YES to are delivered.
   Batches it says NO to are not lost: the next batch delivered brings the undelivered utterances of the last three minutes along.
   A batch with a `me` utterance matching the trigger is delivered without asking. A batch of nothing but backchannels and fillers
@@ -92,7 +92,8 @@ Three settings decide how often Claude Code runs:
   and punctuation away must be at least 2 characters. The lists for Japanese and English are in `filler_check` in `follow.sh`;
   `MEETING_LISTEN_FILLERS` (comma-separated) and `MEETING_LISTEN_FILLER_MIN_CHARS` replace them, for example for another language. If the model fails, times out (20 seconds), or answers anything
   but YES or NO, the batch is delivered. Each decision and its reason is appended to `~/.local/share/meeting-listen/triage.log`,
-  which helps when tuning the criteria (`triage_prompt` in `follow.sh`). Judging takes a few seconds, which delays delivery by that much.
+  which helps when tuning the criteria (`triage_prompt` in `follow.sh`). Judging takes one to two seconds (the first batch a few more, while the model starts up), which delays delivery by that much.
+  If the model process exits or stops answering, a new one is started for the next batch.
   Most of a meeting is small talk and facilitation, so this saves the main session from rereading the whole conversation to reply "nothing to look up".
 
 Startup messages, warnings, errors, and the final `Stopped.` line are always delivered immediately.
