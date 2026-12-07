@@ -236,6 +236,35 @@ final class Investigator {
 
 // MARK: - Model
 
+/// Something to set up or to know about, shown above the cards: a missing permission, the speech model being
+/// downloaded, claude not found or not signed in, and so on.
+struct Notice: Identifiable {
+    enum Kind { case info, warning, error }
+
+    let id: String
+    var kind: Kind
+    var title: String
+    var message: String
+    var progress: Double?
+    var action: (label: String, url: URL)?
+}
+
+/// The app the transcriber's permissions belong to: macOS asks about the terminal meeting-panel was started from.
+let launchingApp: String = {
+    switch ProcessInfo.processInfo.environment["TERM_PROGRAM"] {
+    case "Apple_Terminal"?: return "Terminal"
+    case "iTerm.app"?: return "iTerm"
+    case "vscode"?: return "Visual Studio Code"
+    case "ghostty"?: return "Ghostty"
+    case "WarpTerminal"?: return "Warp"
+    case let name? where !name.isEmpty: return name
+    default: return "the app you started meeting-panel from"
+    }
+}()
+
+let microphoneSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
+let systemAudioSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+
 final class Card: ObservableObject, Identifiable {
     enum State { case waiting, running, done, failed }
 
@@ -269,6 +298,7 @@ final class Store: ObservableObject {
     @Published var status = "Getting ready"
     @Published var listening = false
     @Published var repos: [String] = []
+    @Published var notices: [Notice] = []
     @Published var choosing = true   // the window asks for repositories before anything starts
     @Published var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
     /// Off by default: the window goes behind other windows like any other. On, it stays in front of them.
@@ -363,7 +393,13 @@ final class Store: ObservableObject {
 
     private func startFollowing(error: String, startedTranscriber started: Bool) {
         guard error.isEmpty else {
-            status = error
+            status = "Not listening"
+            if error.contains("cannot run start.sh") {
+                show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
+                            message: "Run make install in the claude-meeting-listen repository. (\(options.bin) has no start.sh.)"))
+            } else {
+                show(Notice(id: "transcriber", kind: .error, title: "Could not start transcribing", message: error))
+            }
             return
         }
         startedTranscriber = started
@@ -387,7 +423,9 @@ final class Store: ObservableObject {
             listening = true
             status = "Listening"
         } catch {
-            status = "Cannot start follow.sh: \(error.localizedDescription)"
+            status = "Not listening"
+            show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
+                        message: "Run make install in the claude-meeting-listen repository. (\(error.localizedDescription))"))
         }
     }
 
@@ -416,11 +454,8 @@ final class Store: ObservableObject {
             flushTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: false) { _ in
                 DispatchQueue.main.async { Store.shared.flush() }
             }
-        } else if line.hasPrefix("Stopped") || line.hasPrefix("Error") {
-            status = line
-            listening = false
-        } else if line.hasPrefix("Warning") {
-            status = line
+        } else {
+            handleStatus(line)
         }
     }
 
@@ -451,6 +486,55 @@ final class Store: ObservableObject {
             """)
     }
 
+    func show(_ notice: Notice) {
+        if let index = notices.firstIndex(where: { $0.id == notice.id }) { notices[index] = notice } else { notices.append(notice) }
+    }
+
+    func dismiss(_ id: String) {
+        notices.removeAll { $0.id == id }
+    }
+
+    /// Lines from the transcriber and follow.sh that are not utterances: setup problems become notices.
+    private func handleStatus(_ line: String) {
+        if line.hasPrefix("Downloading the speech recognition model for ") {
+            let locale = line.dropFirst("Downloading the speech recognition model for ".count).prefix { $0 != " " }
+            show(Notice(id: "model", kind: .info, title: "Downloading the speech recognition model (\(locale))",
+                        message: "Only the first time for each language. Transcription starts when it is done.", progress: 0))
+        } else if line.hasPrefix("Downloading: "), let percent = Double(line.dropFirst("Downloading: ".count).prefix { $0.isNumber }),
+                  var notice = notices.first(where: { $0.id == "model" }) {
+            notice.progress = percent / 100
+            show(notice)
+        } else if line.hasPrefix("Installed the speech recognition model") {
+            dismiss("model")
+        } else if line.hasPrefix("Warning: no Microphone permission") {
+            show(Notice(id: "microphone", kind: .warning, title: "Microphone access is off",
+                        message: "Only what plays on the Mac is transcribed, not your own voice. Allow \(launchingApp) under Microphone, then quit and start meeting-panel again.",
+                        action: ("Open Microphone Settings", microphoneSettings)))
+        } else if line.hasPrefix("Warning: cannot read the microphone") {
+            show(Notice(id: "microphone", kind: .warning, title: "Cannot read the microphone",
+                        message: "Only what plays on the Mac is transcribed. " + line.dropFirst("Warning: ".count)))
+        } else if line.hasPrefix("Warning: no sound from the Mac") || line.contains("System Audio Recording permission is missing") {
+            show(Notice(id: "systemAudio", kind: .warning, title: "No sound from the Mac",
+                        message: "If the meeting is playing, allow \(launchingApp) under Screen & System Audio Recording (System Audio Recording Only is enough), then quit and start meeting-panel again.",
+                        action: ("Open Screen & System Audio Recording Settings", systemAudioSettings)))
+        } else if line.hasPrefix("Error: SpeechTranscriber does not support the locale") {
+            let locale = line.components(separatedBy: " ").last ?? ""
+            show(Notice(id: "transcriber", kind: .error, title: "Speech recognition does not support \(locale)",
+                        message: "Start meeting-panel with \u{2011}\u{2011}locale and a supported language, for example \u{2011}\u{2011}locale\u{00A0}en\u{2011}US."))
+        } else if line.hasPrefix("Error: could not download the speech recognition model") {
+            dismiss("model")
+            show(Notice(id: "transcriber", kind: .error, title: "Could not download the speech recognition model",
+                        message: "Check the network connection, then quit and start meeting-panel again. " + line.dropFirst("Error: ".count)))
+        } else if line.hasPrefix("Error") {
+            show(Notice(id: "transcriber", kind: .error, title: "Transcription stopped with an error",
+                        message: String(line.dropFirst(line.hasPrefix("Error: ") ? "Error: ".count : 0))))
+        }
+        if line.hasPrefix("Stopped") || line.hasPrefix("Error") {
+            status = line.hasPrefix("Stopped") ? "Stopped" : "Stopped with an error"
+            listening = false
+        }
+    }
+
     func copy(_ card: Card) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(card.fullText, forType: .string)
@@ -461,6 +545,8 @@ final class Store: ObservableObject {
             guard let started = Investigator(repos: repos) else {
                 card.state = .failed
                 card.error = "Cannot start claude"
+                show(Notice(id: "claude", kind: .error, title: "Claude Code was not found",
+                            message: "Install Claude Code, or put claude on PATH. meeting-panel also looks in ~/.local/bin, /opt/homebrew/bin and /usr/local/bin."))
                 return
             }
             started.onEvent = { [weak self] event in self?.handle(event) }
@@ -518,6 +604,11 @@ final class Store: ObservableObject {
             if event["is_error"] as? Bool == true {
                 card.state = .failed
                 card.error = text.isEmpty ? "Failed" : text
+                let lowered = text.lowercased()
+                if ["login", "log in", "sign in", "authenticat", "api key", "oauth", "token"].contains(where: lowered.contains) {
+                    show(Notice(id: "claude", kind: .error, title: "Claude Code needs you to sign in",
+                                message: "Run claude auth login in a terminal, then try again with Look Further or a new question."))
+                }
             } else if !deeper && (text == "·" || text.isEmpty) {
                 cards.removeAll { $0 === card }
             } else {
@@ -620,6 +711,14 @@ struct ContentView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if !store.notices.isEmpty && !store.choosing {
+                VStack(spacing: 8) {
+                    ForEach(store.notices) { notice in
+                        NoticeView(notice: notice)
+                    }
+                }
+                .padding([.horizontal, .top], 12)
+            }
             if store.choosing {
                 RepoPicker()
             } else if store.cards.isEmpty {
@@ -745,6 +844,69 @@ struct RepoPicker: View {
         .buttonStyle(.plain)
         .accessibilityLabel((path as NSString).lastPathComponent)
         .accessibilityValue(selected ? "selected" : "not selected")
+    }
+}
+
+struct NoticeView: View {
+    let notice: Notice
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 15))
+                .foregroundStyle(color)
+                .frame(width: 18)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(notice.title).font(.system(size: 13, weight: .semibold))
+                Text(notice.message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                if let progress = notice.progress {
+                    ProgressView(value: progress)
+                        .progressViewStyle(.linear)
+                        .padding(.top, 2)
+                }
+                if let action = notice.action {
+                    Button(action.label) { NSWorkspace.shared.open(action.url) }
+                        .controlSize(.small)
+                        .padding(.top, 2)
+                }
+            }
+            Spacer(minLength: 0)
+            if notice.progress == nil {
+                Button {
+                    store.dismiss(notice.id)
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss")
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(color.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(color.opacity(0.35)))
+    }
+
+    private var icon: String {
+        switch notice.kind {
+        case .info: return "arrow.down.circle"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .error: return "xmark.octagon.fill"
+        }
+    }
+
+    private var color: Color {
+        switch notice.kind {
+        case .info: return .accentColor
+        case .warning: return .orange
+        case .error: return .red
+        }
     }
 }
 

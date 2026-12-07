@@ -58,7 +58,8 @@ come first in the next notification, so that you can follow the conversation. Th
   The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received.
 - `Capturing: …`, `Microphone: …`, `Output: …`: startup messages. Nothing to do.
 - `Delivering every N seconds …`: the interval, trigger, and triage model in effect. Include the interval in the one line you tell the user at the start.
-- `Warning: …`: the microphone could not be used, so only `others` lines will arrive. Tell the user once.
+- `Warning: …`: the microphone could not be used, so only `others` lines will arrive; or no sound has come from the Mac
+  in the first 30 seconds, which usually means the System Audio Recording permission is missing. Tell the user once.
 - `Stopped. …`, `Error: …`: transcription has stopped. Tell the user and stop the Monitor with TaskStop.
 
 ## Deciding what to do with an utterance

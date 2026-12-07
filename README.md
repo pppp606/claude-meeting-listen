@@ -132,7 +132,8 @@ These lines arrive:
 - `[me 12.3-25.8 recv 26.6s] transcribed utterance`: a finalized utterance from the microphone.
   The numbers are the start and end in seconds of that source's audio, then the seconds since start when it was received
 - `Capturing: …`, `Microphone: …`, `Output: …`, `Delivering every …`: startup messages
-- `Warning: …`: the microphone could not be used
+- `Warning: …`: the microphone could not be used, or no sound has come from the Mac in the first 30 seconds
+  (usually a missing System Audio Recording permission)
 - `Stopped. …`, `Error: …`: transcription has stopped
 
 Because your own voice is labeled, a skill can react to what you say out loud, such as "let me check the current implementation first",
@@ -191,6 +192,9 @@ Batches it decides are not worth an answer disappear. Quitting the window stops 
   subcommands (`log`, `show`, `blame`, `grep`, `diff`, …) in the chosen repositories only. Anything else is refused without asking.
 - Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--model <model>`, `--language <language>` (of the answers, default Japanese), `--locale <locale>` (for the transcriber),
   and `--interval`, `--trigger`, `--triage-model`, `--no-triage` for `follow.sh`.
+- Setup problems are shown above the answers, with what to do: no Microphone or System Audio Recording permission (with a button
+  that opens the right pane of System Settings), the speech model being downloaded (with its progress), an unsupported language,
+  the scripts not installed, or claude not found or not signed in.
 - `--replay <file>` delivers batches from a file (separated by blank lines) instead of listening, and `--sample` shows made-up cards; both are for trying the window out.
 
 ## Writing your own skill

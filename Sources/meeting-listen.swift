@@ -345,6 +345,15 @@ struct MeetingListen {
             }
             print("Output: \(outPath) (Ctrl+C to stop)")
 
+            // Without the System Audio Recording permission the tap delivers nothing but zeros, and no error.
+            // Say so early instead of only when stopping.
+            Task {
+                try? await Task.sleep(for: .seconds(30))
+                if others.peak == 0 {
+                    print("Warning: no sound from the Mac in the first 30 seconds. If something is playing, the System Audio Recording permission is probably missing.")
+                }
+            }
+
             signal(SIGINT, SIG_IGN)
             let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
             let (stops, stopContinuation) = AsyncStream<Void>.makeStream()
