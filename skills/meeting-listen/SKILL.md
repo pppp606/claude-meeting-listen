@@ -23,6 +23,7 @@ The scripts are in `~/.claude/skills/meeting-listen/bin/`.
      Japanese: `調べ|確認し|どうなって`. English: `look (it|that|this) up|let me check|I'll check`.
    - Before a batch is delivered, a cheaper model (Haiku by default) decides whether it holds anything worth looking into,
      and only those batches reach you. Batches with a `me` utterance that matches the trigger skip this and always arrive.
+     Batches of nothing but backchannels ("うん", "はい", "ありがとうございます", "yeah", "ok") are dropped without asking the model.
    - **The user can choose all three.** If they gave an interval when starting this skill (`/meeting-listen 60`, "every two minutes"),
      add `--interval <seconds>`. If they gave their own phrase, add `--trigger '<regex>'`.
      If they want every batch delivered without that check, add `--no-triage`; for another model, `--triage-model <model>`.
@@ -30,6 +31,10 @@ The scripts are in `~/.claude/skills/meeting-listen/bin/`.
      (`MEETING_LISTEN_INTERVAL`, `MEETING_LISTEN_TRIGGER`, `MEETING_LISTEN_TRIAGE_MODEL`) apply, and then this skill's defaults.
    - If the user asks to change the interval during the meeting, stop the Monitor with TaskStop and start it again with the new `--interval`. Nothing is lost.
 3. Tell the user in one line that you are listening.
+   If this session runs on Opus, add once, in one or two lines: every batch makes this session reread the whole conversation,
+   and that is most of what a meeting costs, growing as the meeting goes on. Starting meeting sessions with `claude --model sonnet`
+   (or switching with `/model sonnet`) makes that rereading cheaper; investigations then run on Sonnet too.
+   You cannot change the model yourself.
    Then read `~/.claude/settings.json`. If its `statusLine` does not run `~/.claude/skills/meeting-listen/bin/statusline.sh`,
    (`make install` normally sets it up, unless it was run with `STATUSLINE=no`), suggest it once, in a few lines: the status line then shows `🔴 REC 12m · mic+Mac` for as long as the transcriber runs,
    so the user notices when they forget to stop it. Do not edit the settings yourself; show what to add:
@@ -72,7 +77,12 @@ Also investigate when the user says so out loud in a `me` line, for example "let
 That is the user asking you, through the meeting, to look into the topic under discussion. Work out the topic from the preceding utterances.
 
 **Do not investigate** small talk, facilitation, scheduling, debates about opinion or direction, or questions you already answered in this meeting.
-In those cases output nothing at all (do not write "nothing to report"). When in doubt, investigate.
+When in doubt, investigate.
+
+**When you decide not to investigate, reply with exactly `·`** (one middle dot, nothing else, no tool calls).
+Do not write "listening", "nothing to look up", or a summary of the batch.
+Do not reply with nothing at all either: Claude Code then asks for a visible response, and answering that costs a second turn
+that rereads the whole conversation.
 
 ## How to investigate and answer
 

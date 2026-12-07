@@ -87,7 +87,10 @@ Three settings decide how often Claude Code runs:
 - **Triage model**: before a batch of utterances is delivered, `follow.sh` asks a cheaper model (`claude -p --model haiku`, no tools)
   whether it holds a technical question worth looking into, with the last three minutes of conversation as context. Only batches it says YES to are delivered.
   Batches it says NO to are not lost: the next batch delivered brings the undelivered utterances of the last three minutes along.
-  A batch with a `me` utterance matching the trigger is delivered without asking. If the model fails, times out (20 seconds), or answers anything
+  A batch with a `me` utterance matching the trigger is delivered without asking. A batch of nothing but backchannels and fillers
+  ("うん", "はい", "ありがとうございます", "yeah", "ok") is judged NO without asking (`filler-only` in the log): what is left after taking them
+  and punctuation away must be at least 2 characters. The lists for Japanese and English are in `filler_check` in `follow.sh`;
+  `MEETING_LISTEN_FILLERS` (comma-separated) and `MEETING_LISTEN_FILLER_MIN_CHARS` replace them, for example for another language. If the model fails, times out (20 seconds), or answers anything
   but YES or NO, the batch is delivered. Each decision and its reason is appended to `~/.local/share/meeting-listen/triage.log`,
   which helps when tuning the criteria (`triage_prompt` in `follow.sh`). Judging takes a few seconds, which delays delivery by that much.
   Most of a meeting is small talk and facilitation, so this saves the main session from rereading the whole conversation to reply "nothing to look up".
@@ -210,7 +213,10 @@ Points to keep in mind:
 - Claude Code runs once per batch of utterances: at most 120 times per hour at the default 30-second interval, plus once for each trigger phrase.
   Delivering every utterance separately (`--interval 0`) means several hundred runs per hour; in the author's meetings (in Japanese)
   the median utterance was about 13 seconds. A longer interval costs less and answers later. Each run also gets more expensive as the
-  session grows, so for a long meeting a smaller model for the session helps as well.
+  session grows, so for a long meeting a smaller model for the session helps as well: start the meeting's session with `claude --model sonnet`,
+  or switch with `/model sonnet`. Investigations then run on that model too.
+- When a batch needs no investigation, the skill replies with a single `·`. An empty reply would make Claude Code ask for a visible one,
+  which costs a second turn.
 - A Monitor lasts at most 30 minutes. The skills re-arm it when it expires and pick up the utterances that arrived in between.
 - Two recognizers run at the same time, one per source.
 - Languages other than Japanese have not been tested by the author.

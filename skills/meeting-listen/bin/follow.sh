@@ -24,6 +24,10 @@
 # When triage fails (timeout, error, or an answer other than YES or NO), the batch is delivered.
 # A batch the model says NO to is kept as context: the next batch delivered brings the utterances of the last few minutes
 # that were not delivered along with it, so that the reader can follow the conversation.
+# A batch with nothing but backchannels and fillers ("うん", "はい", "ありがとうございます", "yeah", "ok") is judged NO
+# without asking the model. Words of agreement ("なるほど", "確かに", "そうですね", "right") are not on the list: they can confirm
+# a claim made just before, which the model should see. The list and the minimum length depend on the transcription language, and can be replaced with
+# MEETING_LISTEN_FILLERS (comma-separated) and MEETING_LISTEN_FILLER_MIN_CHARS.
 # Every decision is appended to triage.log.
 #
 # The number of lines read is kept in current.offset, and the number of lines up to which utterances were delivered
@@ -70,6 +74,43 @@ read_lines=$(cat "$state" 2>/dev/null || echo 0)
 sent=$(cat "$sent_state" 2>/dev/null || echo "$read_lines")
 case "$sent" in ''|*[!0-9]*) sent=$read_lines ;; esac
 [ "$sent" -gt "$read_lines" ] && sent=$read_lines
+
+# Prints "filler" when the utterance lines in file $1 hold nothing but backchannels, fillers and punctuation:
+# what is left after taking them away is shorter than the minimum length for the transcription language.
+# The language comes from the "Capturing: … (ja-JP)" line of the log.
+filler_check='
+import os, re, sys, unicodedata
+fillers = {
+    "ja": ["うんうん", "うん", "はいはい", "はい", "ええ", "えー", "えっと", "えと", "あー", "あっ", "あ", "おお", "おー", "へー", "ほう",
+           "そうか", "そっか", "了解です", "了解", "わかりました",
+           "ありがとうございます", "ありがとうございました", "ありがとう", "お願いします", "よろしくお願いします", "すみません", "まあ", "あの"],
+    "en": ["uh-huh", "uh huh", "mm-hmm", "mhm", "yeah", "yep", "yes", "ok", "okay", "sure", "got it", "i see", "cool", "great",
+           "thanks", "thank you", "um", "uh", "oh", "ah", "hmm", "so", "well", "alright", "all right"],
+}
+min_chars = {"ja": 2, "en": 2}
+locale = sys.argv[2] if len(sys.argv) > 2 else ""
+lang = locale.split("-")[0].split("_")[0].lower()
+words = [w.strip().lower() for w in os.environ.get("MEETING_LISTEN_FILLERS", "").split(",") if w.strip()] or fillers.get(lang, [])
+words.sort(key=len, reverse=True)
+minimum = int(os.environ.get("MEETING_LISTEN_FILLER_MIN_CHARS") or min_chars.get(lang, 1))
+left = 0
+for line in open(sys.argv[1], encoding="utf-8"):
+    text = re.sub(r"^\[[a-z]+ [0-9.]+-[0-9.]+ recv [0-9.]+s\] ?", "", line.rstrip("\n")).lower()
+    # Split at punctuation, then strip fillers (and spaces) from the front of each piece until none is left.
+    # Count what remains, without spaces.
+    for piece in re.split(r"\n", "".join("\n" if unicodedata.category(c).startswith(("P", "S")) and c != "-" else c for c in text)):
+        piece = piece.strip(" -")
+        stripped = True
+        while piece and stripped:
+            stripped = False
+            for w in words:
+                if piece.startswith(w) and not (piece[len(w):len(w) + 1].isalnum() and w.isascii()):
+                    piece = piece[len(w):].lstrip(" -")
+                    stripped = True
+                    break
+        left += len(piece.replace(" ", ""))
+print("filler" if left < minimum else "content")
+'
 
 triage_prompt='You screen a live meeting transcript for an assistant that looks things up during the meeting.
 Decide whether the NEW BATCH contains something worth looking into. Use the EARLIER CONVERSATION only as context,
@@ -155,8 +196,13 @@ flush() {
         batch="$dir/triage.batch"
         context="$dir/triage.context"
         printf '%s\n' "${held[@]}" | grep -E '^\[(others|me) ' > "$batch"
-        utterances 0 "$read_lines" "$since" > "$context"
-        triage "$batch" "$context"
+        locale=$(grep -m 1 '^Capturing: ' "$log" 2>/dev/null | sed -n 's/.*(\([A-Za-z_-]*\))$/\1/p')
+        if [ "$(python3 -c "$filler_check" "$batch" "$locale" 2>/dev/null)" = filler ]; then
+            verdict=NO; reason="filler-only"; elapsed=0
+        else
+            utterances 0 "$read_lines" "$since" > "$context"
+            triage "$batch" "$context"
+        fi
         printf '%s\t%s\t%ss\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$verdict" "$elapsed" "$reason" "$(head -n 1 "$batch")" >> "$triage_log"
         [ "$verdict" = NO ] && deliver=0
         rm -f "$batch" "$context"
