@@ -251,6 +251,86 @@ final class Recognizer: @unchecked Sendable {
     }
 }
 
+/// What Ctrl+C does. Until capture starts it ends the process; after that it finalizes the utterances in progress first.
+final class StopSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: () -> Void = {
+        print("Stopped before capturing anything.")
+        exit(0)
+    }
+
+    func onStop(_ handler: @escaping () -> Void) {
+        lock.lock(); self.handler = handler; lock.unlock()
+    }
+
+    func fire() {
+        lock.lock(); let handler = self.handler; lock.unlock()
+        handler()
+    }
+}
+
+func sameLocale(_ a: Locale, _ b: Locale) -> Bool {
+    a.identifier(.bcp47) == b.identifier(.bcp47)
+}
+
+/// The transcription model is not the one System Settings installs for dictation.
+/// It can only be installed through AssetInventory, so download it here on first use.
+/// Decide only from the status: SpeechTranscriber.installedLocales can list a locale whose model is gone.
+func installModel(for module: SpeechTranscriber, locale: Locale, localeID: String, stop: StopSignal) async throws {
+    if await AssetInventory.status(forModules: [module]) == .installed { return }
+    var request = try await AssetInventory.assetInstallationRequest(supporting: [module])
+    if request == nil, await AssetInventory.status(forModules: [module]) != .installed {
+        // No request although the model is missing: the locale is reserved but its model is gone,
+        // or every reservation is taken. Release this locale's reservation and ask again.
+        for reserved in await AssetInventory.reservedLocales where sameLocale(reserved, locale) {
+            await AssetInventory.release(reservedLocale: reserved)
+        }
+        request = try await AssetInventory.assetInstallationRequest(supporting: [module])
+    }
+    guard let request else {
+        if await AssetInventory.status(forModules: [module]) == .installed { return }
+        let reserved = await AssetInventory.reservedLocales
+        var message = "could not download the speech recognition model for \(localeID): macOS did not offer a download."
+        if reserved.count >= AssetInventory.maximumReservedLocales {
+            let names = reserved.map { $0.identifier(.bcp47) }.joined(separator: ", ")
+            message += " This tool already holds the most speech models it can (\(names)); use one of those with --locale."
+        } else {
+            message += " Try again later, or restart the Mac."
+        }
+        fail(message)
+    }
+
+    print("Downloading the speech recognition model for \(localeID) (first run only) …")
+    let progress = request.progress
+    let download = Task { try await request.downloadAndInstall() }
+    stop.onStop {
+        // Ctrl+C during the download: cancel it and end.
+        progress.cancel()
+        download.cancel()
+        print("Stopped while downloading the speech recognition model. It downloads again on the next start.")
+        exit(0)
+    }
+    let report = Task {
+        var last = -1
+        while !Task.isCancelled {
+            let percent = Int(progress.fractionCompleted * 100)
+            if percent / 10 != last / 10 { print("Downloading: \(percent)%"); last = percent }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+    defer { report.cancel() }
+    do {
+        try await download.value
+    } catch {
+        fail("could not download the speech recognition model for \(localeID): \(error)")
+    }
+    stop.onStop {
+        print("Stopped before capturing anything.")
+        exit(0)
+    }
+    print("Installed the speech recognition model for \(localeID)")
+}
+
 @main
 struct MeetingListen {
     static func main() async {
@@ -270,35 +350,19 @@ struct MeetingListen {
         let seconds = options["seconds"].flatMap(Double.init)
         let localeID = options["locale"] ?? "ja-JP"
 
+        // Handle Ctrl+C from the start: until capture begins (for example during the model download) it ends the process.
+        signal(SIGINT, SIG_IGN)
+        let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        let stop = StopSignal()
+        interrupt.setEventHandler { stop.fire() }
+        interrupt.resume()
+
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: localeID)) else {
             fail("SpeechTranscriber does not support the locale \(localeID)")
         }
         do {
             let probe = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
-            // The transcription model is not the one System Settings installs for dictation.
-            // It can only be installed through AssetInventory, so download it here on first use.
-            // A request can come back even when the model is installed, so check the status first.
-            if await AssetInventory.status(forModules: [probe]) != .installed,
-               let request = try await AssetInventory.assetInstallationRequest(supporting: [probe]) {
-                print("Downloading the speech recognition model for \(localeID) (first run only) …")
-                let progress = request.progress
-                let report = Task {
-                    var last = -1
-                    while !Task.isCancelled {
-                        let percent = Int(progress.fractionCompleted * 100)
-                        if percent / 10 != last / 10 { print("Downloading: \(percent)%"); last = percent }
-                        try? await Task.sleep(for: .seconds(1))
-                    }
-                }
-                do {
-                    try await request.downloadAndInstall()
-                } catch {
-                    report.cancel()
-                    fail("could not download the speech recognition model for \(localeID): \(error)")
-                }
-                report.cancel()
-                print("Installed the speech recognition model for \(localeID)")
-            }
+            try await installModel(for: probe, locale: locale, localeID: localeID, stop: stop)
             guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probe]) else {
                 fail("cannot determine the audio format the recognizer accepts")
             }
@@ -354,11 +418,8 @@ struct MeetingListen {
                 }
             }
 
-            signal(SIGINT, SIG_IGN)
-            let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
             let (stops, stopContinuation) = AsyncStream<Void>.makeStream()
-            interrupt.setEventHandler { stopContinuation.yield() }
-            interrupt.resume()
+            stop.onStop { stopContinuation.yield() }
             if let seconds {
                 Task { try? await Task.sleep(for: .seconds(seconds)); stopContinuation.yield() }
             }

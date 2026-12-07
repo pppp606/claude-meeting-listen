@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stops the transcriber and waits until it has exited.
-# On SIGINT it finalizes the utterance in progress and then exits. If it is still running after a while
-# (for example while it downloads the speech recognition model), it is terminated, and killed if that fails too.
+# On SIGINT it finalizes the utterance in progress and then exits (during setup or the model download it exits at once).
+# If it is still running after a while, it is terminated, and killed if that fails too.
 if ! pgrep -x meeting-listen >/dev/null; then
     echo "The transcriber is not running"
     exit 0

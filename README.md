@@ -14,6 +14,7 @@ look up technical questions in your repository, or collect the issues the meetin
 - The speech recognition model for the language you transcribe. The default language is Japanese (`ja-JP`).
   This is not the dictation language you add in System Settings, and System Settings cannot install it:
   the tool downloads it on the first run (`Downloading the speech recognition model …`), which needs a network connection.
+  Ctrl+C (or `stop.sh`) during the download cancels it; it starts again on the next run.
 
 ## Using the tool on its own
 

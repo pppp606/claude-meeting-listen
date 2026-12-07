@@ -523,13 +523,16 @@ final class Store: ObservableObject {
                         message: "Start meeting-panel with \u{2011}\u{2011}locale and a supported language, for example \u{2011}\u{2011}locale\u{00A0}en\u{2011}US."))
         } else if line.hasPrefix("Error: could not download the speech recognition model") {
             dismiss("model")
+            let detail = line.dropFirst("Error: ".count)
             show(Notice(id: "transcriber", kind: .error, title: "Could not download the speech recognition model",
-                        message: "Check the network connection, then quit and start meeting-panel again. " + line.dropFirst("Error: ".count)))
+                        message: detail.contains("did not offer a download") ? String(detail)
+                            : "Check the network connection, then quit and start meeting-panel again. " + detail))
         } else if line.hasPrefix("Error") {
             show(Notice(id: "transcriber", kind: .error, title: "Transcription stopped with an error",
                         message: String(line.dropFirst(line.hasPrefix("Error: ") ? "Error: ".count : 0))))
         }
         if line.hasPrefix("Stopped") || line.hasPrefix("Error") {
+            dismiss("model")
             status = line.hasPrefix("Stopped") ? "Stopped" : "Stopped with an error"
             listening = false
         }
