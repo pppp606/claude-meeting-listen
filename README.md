@@ -191,22 +191,7 @@ Batches it decides are not worth an answer disappear. Quitting the window stops 
 
 - The investigating claude may only read: `Read`, `Grep`, `Glob`, `ls`, and git through `repo-git.sh`, which runs read-only
   subcommands (`log`, `show`, `blame`, `grep`, `diff`, …) in the chosen repositories only. Anything else is refused without asking.
-- **Also search** lists the MCP servers Claude Code has (`claude mcp list`), such as Notion or Google Drive. Claude also searches
-  the ones you check, for what the code cannot tell: whether work is done, tickets, specs, decisions. Of their tools it may use
-  only those whose names say they read (`search`, `fetch`, `get`, `list`, `query`, …); names that say they change something
-  (`create`, `update`, `delete`, `send`, …) are refused even then. Triage (`follow.sh --sources`) then also lets through
-  questions those services can answer. Words from the meeting go to the services you check as search terms.
-  The list shows the servers Claude Code can use now, including claude.ai connectors your account or organization has
-  connected, which need no sign-in here. Under each name is where it comes from (claude.ai connector, a plugin, or
-  Claude Code settings): Notion on claude.ai and a plugin's notion are different servers, each with its own sign-in.
-  Servers that Claude Code loads only in a chosen repository (added there with local scope, or in its `.mcp.json`) are
-  listed too, as "Local to <repo>" or "<repo> .mcp.json". Claude works in another folder, so their definitions are
-  handed to it with `--mcp-config` (a copy in the panel's folder, removed when the window quits); being signed in to
-  them in the repository carries over, as Claude Code keeps tokens per endpoint.
-- A server that is not signed in has **Sign In**: it runs `claude mcp login` and opens the page in the browser. If the page then
-  shows a code or asks you to copy its address, paste it into the window. claude.ai connectors (Notion, Slack, …) are allowed on
-  claude.ai: click **Done** when you have. The window then asks Claude Code again and says whether the server is connected
-  (and checked for searching) or not yet, with **Check Again**.
+  It may also search the services you check under **Also search** (see below).
 - Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--service <name>` (an MCP server
   to search, as `claude mcp list` names it; repeat for several), `--model <model>`, `--language <language>` (of the answers, default Japanese), `--locale <locale>` (for the transcriber),
   and `--interval`, `--trigger`, `--triage-model`, `--no-triage` for `follow.sh`.
@@ -214,6 +199,55 @@ Batches it decides are not worth an answer disappear. Quitting the window stops 
   that opens the right pane of System Settings), the speech model being downloaded (with its progress), an unsupported language,
   the scripts not installed, or claude not found or not signed in.
 - `--replay <file>` delivers batches from a file (separated by blank lines) instead of listening, and `--sample` shows made-up cards; both are for trying the window out.
+
+### Searching Notion and other services
+
+The code cannot tell everything a meeting asks about. "Is that implementation finished?" depends on the ticket as much as
+on the git history, and specs, PRDs and decisions often live in Notion, Linear, Google Drive and the like. Under
+**Also search**, the window lists the MCP servers Claude Code has; check the ones Claude should search as well.
+
+1. Start the window. **Also search** fills in after about ten seconds (`claude mcp list` connects to every server).
+2. Check the services to search. The choice is remembered for the next meeting.
+3. A service you have not signed in to is under **Show N servers that need signing in or cannot connect**.
+   Click its **Sign In** (see below).
+4. Click **Start Listening**. When someone asks whether something is done, Claude checks both the ticket and the git history,
+   says so if they disagree, and cites each page it used by its title and URL.
+
+Where a server comes from is shown under its name:
+
+| Shown as | What it is | Signing in |
+|---|---|---|
+| claude.ai connector | A connector of your claude.ai account (Notion, Slack, Google Drive, …). Some are connected by your organization, so they are ready without you signing in. | On claude.ai; also available in other Claude apps |
+| *plugin name* plugin | A server a Claude Code plugin brings | In Claude Code, per server |
+| Claude Code settings | A server you added with user scope (`claude mcp add -s user`) | In Claude Code |
+| Local to *repo* | A server added in that repository with local scope (kept in `~/.claude.json` under its folder) | In that repository |
+| *repo* .mcp.json | A server in that repository's `.mcp.json` | In that repository |
+
+The same service can appear twice, such as Notion (claude.ai connector) and notion (a plugin's): they are different servers,
+each with its own sign-in, so check the one that is connected. Servers of a repository show up once that repository is
+checked above, after Claude Code has been asked about it in that folder ("Checking the servers of …").
+
+**Sign In** runs `claude mcp login` and opens the server's page in the browser.
+
+- If the page then shows a code or asks you to copy its address, paste it into the window and click **Continue**.
+- claude.ai connectors are allowed on the claude.ai page instead: allow it there, then click **Done**.
+- The window then asks Claude Code again. When the server is connected, it says so and checks it for searching; **OK**
+  scrolls to its row. When it is not yet (claude.ai can take a moment), **Check Again** asks once more.
+
+What Claude may do with them:
+
+- Only tools whose names say they read: names containing `search`, `fetch`, `get`, `list`, `read`, `query`, `find`, `view`,
+  `retrieve`, `lookup` or `describe`. Names that also say they change something (`create`, `update`, `delete`, `send`,
+  `comment`, `upload`, `move`, …) are refused even then. The rule goes by names, so a reading tool with an unusual name
+  is not available, and a tool that does something other than its name says would not be caught.
+- Words from the meeting are sent to the services you check, as search terms. Nothing is sent to a service you leave
+  unchecked.
+- Triage (`follow.sh --sources "<names>"`) also lets through questions those services can answer: whether work is done or
+  still open, what a ticket, spec or PRD says, what was decided.
+- Claude works in the panel's folder, so a repository's own servers are handed to it with `--mcp-config` (a copy of their
+  definitions in that folder, removed when the window quits). Signing in carries over, as Claude Code keeps tokens per endpoint.
+- Without the window's question: `--service <name>` (as `claude mcp list` names it, such as `"claude.ai Notion"`; repeat
+  for several) together with `--repo`.
 
 ## Writing your own skill
 
