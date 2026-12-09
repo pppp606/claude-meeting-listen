@@ -191,7 +191,24 @@ Batches it decides are not worth an answer disappear. Quitting the window stops 
 
 - The investigating claude may only read: `Read`, `Grep`, `Glob`, `ls`, and git through `repo-git.sh`, which runs read-only
   subcommands (`log`, `show`, `blame`, `grep`, `diff`, …) in the chosen repositories only. Anything else is refused without asking.
-- Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--model <model>`, `--language <language>` (of the answers, default Japanese), `--locale <locale>` (for the transcriber),
+- **Also search** lists the MCP servers Claude Code has (`claude mcp list`), such as Notion or Google Drive. Claude also searches
+  the ones you check, for what the code cannot tell: whether work is done, tickets, specs, decisions. Of their tools it may use
+  only those whose names say they read (`search`, `fetch`, `get`, `list`, `query`, …); names that say they change something
+  (`create`, `update`, `delete`, `send`, …) are refused even then. Triage (`follow.sh --sources`) then also lets through
+  questions those services can answer. Words from the meeting go to the services you check as search terms.
+  The list shows the servers Claude Code can use now, including claude.ai connectors your account or organization has
+  connected, which need no sign-in here. Under each name is where it comes from (claude.ai connector, a plugin, or
+  Claude Code settings): Notion on claude.ai and a plugin's notion are different servers, each with its own sign-in.
+  Servers that Claude Code loads only in a chosen repository (added there with local scope, or in its `.mcp.json`) are
+  listed too, as "Local to <repo>" or "<repo> .mcp.json". Claude works in another folder, so their definitions are
+  handed to it with `--mcp-config` (a copy in the panel's folder, removed when the window quits); being signed in to
+  them in the repository carries over, as Claude Code keeps tokens per endpoint.
+- A server that is not signed in has **Sign In**: it runs `claude mcp login` and opens the page in the browser. If the page then
+  shows a code or asks you to copy its address, paste it into the window. claude.ai connectors (Notion, Slack, …) are allowed on
+  claude.ai: click **Done** when you have. The window then asks Claude Code again and says whether the server is connected
+  (and checked for searching) or not yet, with **Check Again**.
+- Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--service <name>` (an MCP server
+  to search, as `claude mcp list` names it; repeat for several), `--model <model>`, `--language <language>` (of the answers, default Japanese), `--locale <locale>` (for the transcriber),
   and `--interval`, `--trigger`, `--triage-model`, `--no-triage` for `follow.sh`.
 - Setup problems are shown above the answers, with what to do: no Microphone or System Audio Recording permission (with a button
   that opens the right pane of System Settings), the speech model being downloaded (with its progress), an unsupported language,
