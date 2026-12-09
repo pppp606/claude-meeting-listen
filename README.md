@@ -213,8 +213,10 @@ on the git history, and specs, PRDs and decisions often live in Notion, Linear, 
 2. Check the services to search. The choice is remembered for the next meeting.
 3. A service you have not signed in to is under **Show N servers that need signing in or cannot connect**.
    Click its **Sign In** (see below).
-4. Click **Start Listening**. When someone asks whether something is done, Claude checks both the ticket and the git history,
-   says so if they disagree, and cites each page it used by its title and URL.
+4. Click **Start Listening**. Whenever a question touches status, plans, schedules, specs or decisions, Claude searches the
+   services alongside the code, even if nobody names them ("Is that implemented already?"). When someone asks whether
+   something is done, it checks both the ticket and the git history, says so if they disagree, and cites each page it
+   used by its title and URL.
 
 Where a server comes from is shown under its name:
 
@@ -239,10 +241,15 @@ checked above, after Claude Code has been asked about it in that folder ("Checki
 
 What Claude may do with them:
 
-- Only tools whose names say they read: names containing `search`, `fetch`, `get`, `list`, `read`, `query`, `find`, `view`,
-  `retrieve`, `lookup` or `describe`. Names that also say they change something (`create`, `update`, `delete`, `send`,
-  `comment`, `upload`, `move`, …) are refused even then. The rule goes by names, so a reading tool with an unusual name
-  is not available, and a tool that does something other than its name says would not be caught.
+- Nothing in the instructions is tied to one service: whichever you check is searched. Claude picks by what each one is
+  (an issue tracker such as Jira, Linear or Asana for tickets; a wiki or document store such as Notion, Confluence or
+  Google Drive for specs, PRDs and minutes; Slack for recent decisions), and searches each when unsure.
+- Only tools whose names say they read: names with `search`, `fetch`, `get`, `list`, `read`, `query`, `find`, `view`,
+  `retrieve`, `lookup` or `describe` at the start, after `-` or `_`, or capitalized inside (`searchJiraIssuesUsingJql`,
+  `notion-fetch`, `list_issues`). Names that also say they change something (`create`, `update`, `delete`, `send`,
+  `comment`, `edit`, `mark`, `resolve`, …, and `add`, `set`, `run`, … as a name's first word or after a separator) are
+  refused even then. The rule goes by names: it errs toward refusing, so some reading tools are left out (such as
+  `list_comments`), and a tool that does something other than its name says would not be caught.
 - Words from the meeting are sent to the services you check, as search terms. Nothing is sent to a service you leave
   unchecked.
 - Triage (`follow.sh --sources "<names>"`) also lets through questions those services can answer: whether work is done or
