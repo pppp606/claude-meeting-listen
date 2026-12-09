@@ -181,13 +181,16 @@ That command gets the same input, and its output follows the indicator (`🔴 RE
 ```
 
 The window first asks which repositories Claude may read: the current directory is filled in if it is a git repository,
-recently used ones are one click away, and **Add Folder…** adds others. Then it starts the transcriber if it is not running,
+recently used ones are one click away (in the same order each time; checking one does not move it), and **Add Folder…** adds others. Then it starts the transcriber if it is not running,
 reads the batches `follow.sh` delivers (after triage), and hands each one to a `claude -p --model sonnet` process that is
 kept running for the whole meeting. That claude works in a folder of its own (`~/.local/share/meeting-listen/panel`) and is
 given every chosen repository alike with `--add-dir`, so no repository comes first; each one's `CLAUDE.md` is read too
 (`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`). Each answer is a card, newest first, with
 **Copy** (the answer as Markdown) and **Look further** (the same claude goes deeper and adds what it finds to the card).
-Batches it decides are not worth an answer disappear. Quitting the window stops the transcriber if the window started it.
+Batches it decides are not worth an answer disappear. Clicking the status at the left of the header ("Listening")
+stops listening (and the transcriber, if the window started it) and keeps the answers; clicking it again listens again with
+the same claude. Hovering it says which. Quitting the window stops the
+transcriber if the window started it.
 
 - The investigating claude may only read: `Read`, `Grep`, `Glob`, `ls`, and git through `repo-git.sh`, which runs read-only
   subcommands (`log`, `show`, `blame`, `grep`, `diff`, …) in the chosen repositories only. Anything else is refused without asking.

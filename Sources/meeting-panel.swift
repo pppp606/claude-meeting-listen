@@ -535,6 +535,10 @@ final class Store: ObservableObject {
     @Published var notices: [Notice] = []
     @Published var choosing = true   // the window asks for repositories before anything starts
     @Published var recent: [String] = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
+    /// The pointer is over the status in the header, which then says what clicking it does.
+    @Published var statusHovered = false
+    /// The repositories offered at launch, in an order that checking does not change.
+    @Published var offered: [String] = []
     /// MCP servers from `claude mcp list` in the panel's folder: claude.ai connectors, plugins, user scope. nil until it answers.
     @Published var baseServers: [MCPServer]?
     /// The servers that only show up in a repository's folder (local scope, .mcp.json), by repository.
@@ -573,6 +577,7 @@ final class Store: ObservableObject {
     private var queue: [(card: Card, deeper: Bool, text: String)] = []
     private var follow: Process?
     private var startedTranscriber = false
+    private var transcriberStoppedAt: Date?
     private var pending: [String] = []
     private var flushTimer: Timer?
     private var replayTimer: Timer?
@@ -609,7 +614,9 @@ final class Store: ObservableObject {
         }
         loadServers()
         let here = FileManager.default.currentDirectoryPath
-        if FileManager.default.fileExists(atPath: here + "/.git") { repos = [here] }
+        let isRepo = FileManager.default.fileExists(atPath: here + "/.git")
+        offered = (isRepo && !recent.contains(here) ? [here] : []) + recent
+        if isRepo { repos = [here] }
         status = "Choose repositories"
     }
 
@@ -617,7 +624,10 @@ final class Store: ObservableObject {
     func begin() {
         guard !repos.isEmpty else { return }
         choosing = false
-        recent = Array((repos + recent.filter { !repos.contains($0) }).prefix(8))
+        // Keep the order people are used to: new ones go last, and the oldest unchosen ones make room.
+        var list = recent + repos.filter { !recent.contains($0) }
+        while list.count > 8, let drop = list.firstIndex(where: { !repos.contains($0) }) { list.remove(at: drop) }
+        recent = list
         UserDefaults.standard.set(recent, forKey: "recentRepos")
         // Before `claude mcp list` has answered, trust the remembered choice; a server that turns out to be missing has no tools.
         let known = servers
@@ -729,6 +739,7 @@ final class Store: ObservableObject {
         guard panel.runModal() == .OK else { return }
         for url in panel.urls where !repos.contains(url.standardizedFileURL.path) {
             repos.append(url.standardizedFileURL.path)
+            if !offered.contains(url.standardizedFileURL.path) { offered.append(url.standardizedFileURL.path) }
         }
     }
 
@@ -736,9 +747,15 @@ final class Store: ObservableObject {
     // at launch, so start.sh is run on a background queue.
     func startListening() {
         status = "Starting"
+        let stopping = transcriberStoppedAt.map { Date().timeIntervalSince($0) < 10 } ?? false
         DispatchQueue.global().async {
             var error = ""
             var started = false
+            // Resumed right after Stop: let the transcriber that stop.sh is ending go first, or it would be taken
+            // for one that is running.
+            if stopping {
+                for _ in 0..<100 where transcriberRunning() { usleep(100_000) }
+            }
             if !transcriberRunning() {
                 let out = runScript("start.sh", options.transcriberArgs, wait: true)
                 if out.hasPrefix("Error") { error = out.trimmingCharacters(in: .whitespacesAndNewlines) } else { started = true }
@@ -767,9 +784,10 @@ final class Store: ObservableObject {
         process.standardOutput = out
         process.standardError = out
         readLines(out) { [weak self] line in self?.receive(line) }
-        process.terminationHandler = { _ in
+        process.terminationHandler = { ended in
             DispatchQueue.main.async {
                 let store = Store.shared
+                guard store.follow == nil || store.follow === ended else { return }   // an earlier one, after Resume
                 store.listening = false
                 if store.status.hasPrefix("Listening") { store.status = "Stopped" }
             }
@@ -793,6 +811,7 @@ final class Store: ObservableObject {
         if startedTranscriber {
             _ = runScript("stop.sh", wait: false)
             startedTranscriber = false
+            transcriberStoppedAt = Date()
         }
         listening = false
         status = "Stopped"
@@ -1107,15 +1126,45 @@ struct ContentView: View {
         }
     }
 
+    /// Listening can be stopped and resumed from the status at the left: hovering it says what a click does.
+    private var canToggleListening: Bool {
+        !store.choosing && options.replay == nil && !options.sample && store.status != "Starting"
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
-            Circle()
-                .fill(store.listening ? Color.red : Color.secondary.opacity(0.5))
-                .frame(width: 8, height: 8)
-            Text(store.status)
-                .font(.callout)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            Button {
+                guard canToggleListening else { return }
+                if store.listening { store.stopListening() } else { store.startListening() }
+            } label: {
+                let hint = store.statusHovered && canToggleListening
+                HStack(spacing: 6) {
+                    if hint {
+                        Image(systemName: store.listening ? "stop.fill" : "play.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(store.listening ? Color.red : Color.accentColor)
+                            .frame(width: 10, height: 10)
+                    } else {
+                        Circle()
+                            .fill(store.listening ? Color.red : Color.secondary.opacity(0.5))
+                            .frame(width: 8, height: 8)
+                            .frame(width: 10, height: 10)
+                    }
+                    Text(hint ? (store.listening ? "Click to stop listening" : "Click to listen again") : store.status)
+                        .font(.callout)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 6).fill(hint ? Color.secondary.opacity(0.12) : Color.clear))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { store.statusHovered = $0 }
+            .help(canToggleListening ? (store.listening ? "Stop listening. The answers stay." : "Listen again") : "")
+            .accessibilityLabel(store.listening ? "Stop listening" : "Listen again")
+            .padding(.leading, -6)
             Spacer()
             Text(store.repos.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))
                 .font(.caption)
@@ -1142,7 +1191,7 @@ struct RepoPicker: View {
     @EnvironmentObject var store: Store
 
     var body: some View {
-        let candidates = store.repos + store.recent.filter { !store.repos.contains($0) }
+        let candidates = store.offered
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
             ScrollView {
