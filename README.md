@@ -186,8 +186,20 @@ reads the batches `follow.sh` delivers (after triage), and hands each one to a `
 kept running for the whole meeting. That claude works in a folder of its own (`~/.local/share/meeting-listen/panel`) and is
 given every chosen repository alike with `--add-dir`, so no repository comes first; each one's `CLAUDE.md` is read too
 (`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`). Each answer is a card, newest first, with
-**Copy** (the answer as Markdown) and **Look further** (the same claude goes deeper and adds what it finds to the card).
-Batches it decides are not worth an answer disappear. Clicking the status at the left of the header ("Listening")
+**Copy** (the answer as Markdown) and **Ask** (the speech bubble: type a question about the answer, or something else to
+look into, and the same claude answers it under the card; Return sends, Option-Return starts a new line).
+Batches it decides are not worth an answer disappear.
+Between the answers, **Summary** rows sum up what was just said in at most two points. They are made on this Mac with
+Apple Intelligence's on-device model, so the meeting does not leave it: every utterance (read from `current.log`, not
+only the batches triage lets through) is collected until 250 characters, or for 60 seconds once there are about 80, as
+in [mimitoki](https://github.com/pppp606/mimitoki). A request can take several seconds, which is fine for summaries.
+Without Apple Intelligence a notice says so and the answers still appear; `--no-summary` turns them off.
+
+The meeting's summaries and answers, with the questions asked about them, are saved as JSON while the window is open, in
+`~/.local/share/meeting-listen/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in); the share
+button in the header saves a copy elsewhere. Each entry is `{"type": "summary", "time", "points"}` or
+`{"type": "answer", "time", "utterances": [{"speaker", "text", "line"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
+(and `"error"` if it failed), oldest first, under `startedAt`, `repositories`, `services` and `model`. Clicking the status at the left of the header ("Listening")
 stops listening (and the transcriber, if the window started it) and keeps the answers; clicking it again listens again with
 the same claude. Hovering it says which. Quitting the window stops the
 transcriber if the window started it.

@@ -25,7 +25,9 @@
 // subcommands in the chosen repositories only. Anything else it tries is refused without asking. Its session is not saved.
 
 import AppKit
+import FoundationModels
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Options
 
@@ -39,6 +41,7 @@ struct Options {
     var replay: String?
     var replayInterval = 8.0
     var sample = false
+    var summaries = true
     var bin = ProcessInfo.processInfo.environment["MEETING_LISTEN_BIN"]
         ?? (NSHomeDirectory() + "/.claude/skills/meeting-listen/bin")
 
@@ -61,6 +64,7 @@ struct Options {
                 guard let seconds = Double(value(argument)), seconds > 0 else { fail("--replay-interval must be a number of seconds") }
                 options.replayInterval = seconds
             case "--sample": options.sample = true
+            case "--no-summary": options.summaries = false
             case "--interval", "--trigger", "--triage-model": options.followArgs += [argument, value(argument)]
             case "--no-triage": options.followArgs.append(argument)
             default: fail("unknown argument: \(argument)")
@@ -516,14 +520,69 @@ let launchingApp: String = {
 let microphoneSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
 let systemAudioSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
 
+// MARK: - Summaries
+
+/// Summarizes what was just said with Apple Intelligence's on-device model, so the meeting never leaves this Mac.
+/// Like mimitoki: utterances are collected until 250 characters, or for 60 seconds if there are at least a third of that.
+enum Summarizer {
+    static let minimumCharacters = 250
+    static let maximumWait: TimeInterval = 60
+
+    enum Failure: Error { case unavailable(String) }
+
+    static var japanese: Bool { options.language.lowercased().hasPrefix("japanese") || options.language == "日本語" }
+
+    static var instructions: String {
+        japanese ? """
+            あなたは会議の記録係です。音声認識による文字起こし（聞き間違いを含む）を読み、いま話された内容の要点をまとめます。
+            - 要点は最大2つ。1つ40字以内の日本語の文にし、1行に1つ、行頭に「・」を付ける。
+            - 発言をそのまま写さない。何の話で、何が決まったか、誰が何をするかを、短くまとめ直す。
+            - 話し手が言ったことだけを書く。文字起こしにないことを推測で補わない。要点のほかには何も書かない。
+            """ : """
+            You take notes for a meeting. Read a speech-recognition transcript (it contains misheard words) and summarize the
+            key points of what was just said.
+            - At most 2 points, each one sentence of at most 15 words in \(options.language), one per line, starting with "- ".
+            - Do not copy what was said. Restate briefly what it was about, what was decided, and who does what.
+            - Write only what was said. Do not guess at anything not in the transcript. Write nothing but the points.
+            """
+    }
+
+    /// "[others 6.5-10.8 recv 12.2s] text" becomes "Others: text".
+    static func utterance(_ line: String) -> String? {
+        guard line.hasPrefix("[me ") || line.hasPrefix("[others "), let close = line.firstIndex(of: "]") else { return nil }
+        let text = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        let speaker = line.hasPrefix("[me ") ? (japanese ? "自分" : "Me") : (japanese ? "相手" : "Others")
+        return "\(speaker): \(text)"
+    }
+
+    static func summarize(_ transcript: String) async throws -> [String] {
+        let model = SystemLanguageModel.default
+        guard case .available = model.availability else { throw Failure.unavailable("\(model.availability)") }
+        let session = LanguageModelSession(model: model, instructions: instructions)
+        let response = try await session.respond(
+            to: (japanese ? "直前の発話:\n" : "Latest speech:\n") + transcript,
+            options: GenerationOptions(maximumResponseTokens: 200))
+        // The model does not always keep to the format: take each non-empty line as a point, at most two.
+        return response.content.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-・*• 　\t")) }
+            .filter { !$0.isEmpty }
+            .prefix(2)
+            .map { $0 }
+    }
+}
+
 final class Card: ObservableObject, Identifiable {
     enum State { case waiting, running, done, failed }
 
     let id = UUID()
     let time: Date
     let lines: [String]
+    /// Set for a summary of what was just said, made on this Mac; such a card has no investigation.
+    let summary: [String]?
     @Published var answer = ""
-    @Published var details: [String] = []
+    /// What the user asked about this card afterwards, each with claude's answer ("" until it comes).
+    @Published var followUps: [(question: String, answer: String)] = []
     @Published var live = ""          // the text being written right now
     @Published var activity = ""      // the tool being used right now
     @Published var state = State.waiting
@@ -531,13 +590,25 @@ final class Card: ObservableObject, Identifiable {
     @Published var seconds = 0.0
     @Published var showAllLines = false   // view state, kept here because @State needs Xcode's macro plugins
     @Published var copied = false
+    @Published var asking = false    // the question field under the card is open
+    @Published var draft = ""
 
     init(lines: [String], time: Date = Date()) {
         self.lines = lines
         self.time = time
+        self.summary = nil
     }
 
-    var fullText: String { ([answer] + details).filter { !$0.isEmpty }.joined(separator: "\n\n") }
+    init(summary: [String], time: Date = Date()) {
+        self.lines = []
+        self.time = time
+        self.summary = summary
+        self.state = .done
+    }
+
+    var fullText: String {
+        ([answer] + followUps.flatMap { ["**Q:** " + $0.question, $0.answer] }).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
     var busy: Bool { state == .waiting || state == .running }
 }
 
@@ -597,6 +668,20 @@ final class Store: ObservableObject {
     private var follow: Process?
     private var startedTranscriber = false
     private var transcriberStoppedAt: Date?
+    /// When this meeting's window started listening; names the file it is saved to.
+    private var sessionStarted = Date()
+    static let sessionsDirectory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/panel-sessions"
+    // Summaries: what was said since the last one, read from current.log (or the replay), and where reading got to.
+    private var summaryText = ""
+    private var summarySince: Date?
+    private var summarizing = false
+    private var summariesUnavailable = false
+    private var logOffset: UInt64 = 0
+    private var logRemainder = ""
+    private var logTimer: Timer?
+    static let currentLog = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/current.log"
     private var pending: [String] = []
     private var flushTimer: Timer?
     private var replayTimer: Timer?
@@ -643,6 +728,7 @@ final class Store: ObservableObject {
     func begin() {
         guard !repos.isEmpty else { return }
         choosing = false
+        sessionStarted = Date()
         // Keep the order people are used to: new ones go last, and the oldest unchosen ones make room.
         var list = recent + repos.filter { !recent.contains($0) }
         while list.count > 8, let drop = list.firstIndex(where: { !repos.contains($0) }) { list.remove(at: drop) }
@@ -816,6 +902,7 @@ final class Store: ObservableObject {
             follow = process
             listening = true
             status = "Listening"
+            startReadingLog()
         } catch {
             status = "Not listening"
             show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
@@ -824,6 +911,9 @@ final class Store: ObservableObject {
     }
 
     func stopListening() {
+        logTimer?.invalidate()
+        logTimer = nil
+        if listening { flushSummary(force: true) }
         if let follow { terminateTree(follow.processIdentifier) }
         follow = nil
         replayTimer?.invalidate()
@@ -838,6 +928,7 @@ final class Store: ObservableObject {
 
     func shutdown() {
         stopListening()
+        saveSession()
         investigator?.stop()
         try? FileManager.default.removeItem(atPath: Investigator.mcpConfig)
     }
@@ -867,19 +958,162 @@ final class Store: ObservableObject {
         enqueue(card, deeper: false, text: "New lines from the meeting transcript:\n" + card.lines.joined(separator: "\n"))
     }
 
-    func goDeeper(_ card: Card) {
-        guard !card.busy else { return }
+    /// A question the user typed under a card: about its answer, or something else to look into.
+    func ask(_ card: Card, _ question: String) {
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !card.busy else { return }
         card.error = ""
+        card.followUps.append((question, ""))
+        card.draft = ""
+        card.asking = false
         enqueue(card, deeper: true, text: """
-            Go deeper on your answer to the question in these lines from the meeting:
+            The user, not the meeting, asks you this about the lines below and your answer to them. Investigate as much as it
+            needs, with the repositories and services above, and answer it in the same short format, without repeating what
+            you already said. It is never answered with `·`.
+
+            Lines from the meeting:
             \(card.lines.joined(separator: "\n"))
 
             Your answer so far:
             \(card.fullText)
 
-            Verify what you could not verify, follow the code further (callers, configuration, tests, history),
-            and give only the additional findings, with `path:line`. Do not repeat what you already said.
+            The user's question:
+            \(question)
             """)
+    }
+
+    /// Reads what the transcriber adds to current.log, for the summaries. start.sh empties the file when it starts one.
+    private func startReadingLog() {
+        guard options.summaries else { return }
+        logOffset = (try? FileManager.default.attributesOfItem(atPath: Store.currentLog)[.size] as? UInt64) ?? 0
+        logRemainder = ""
+        logTimer?.invalidate()
+        logTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            DispatchQueue.main.async { Store.shared.readLog() }
+        }
+    }
+
+    private func readLog() {
+        guard let handle = FileHandle(forReadingAtPath: Store.currentLog) else { return }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        if size < logOffset { logOffset = 0; logRemainder = "" }   // a new transcriber started
+        try? handle.seek(toOffset: logOffset)
+        let data = handle.readDataToEndOfFile()
+        logOffset += UInt64(data.count)
+        var text = logRemainder + String(decoding: data, as: UTF8.self)
+        if let end = text.lastIndex(of: "\n") {
+            logRemainder = String(text[text.index(after: end)...])
+            text = String(text[...end])
+        } else {
+            logRemainder = text
+            text = ""
+        }
+        text.split(whereSeparator: \.isNewline).forEach { heard(String($0)) }
+        flushSummary(force: false)
+    }
+
+    /// Every utterance goes into the next summary.
+    private func heard(_ line: String) {
+        guard options.summaries, !summariesUnavailable, let utterance = Summarizer.utterance(line) else { return }
+        if summaryText.isEmpty { summarySince = Date() }
+        summaryText += utterance + "\n"
+        flushSummary(force: false)
+    }
+
+    private func flushSummary(force: Bool) {
+        let count = summaryText.count
+        let waited = summarySince.map { Date().timeIntervalSince($0) } ?? 0
+        let enough = count >= Summarizer.minimumCharacters
+            || (count >= Summarizer.minimumCharacters / 3 && (force || waited >= Summarizer.maximumWait))
+        guard enough, !summarizing else { return }
+        let text = summaryText
+        summaryText = ""
+        summarySince = nil
+        summarizing = true
+        Task {
+            var points: [String] = []
+            var unavailable: String?
+            do { points = try await Summarizer.summarize(text) }
+            catch Summarizer.Failure.unavailable(let reason) { unavailable = reason }
+            catch {}   // that part could not be summarized (the model's safety checks, …): go on with the next
+            await MainActor.run {
+                let store = Store.shared
+                store.summarizing = false
+                if let unavailable {
+                    store.summariesUnavailable = true
+                    store.show(Notice(id: "summary", kind: .info, title: "No summaries of what was said",
+                                      message: "They are made with Apple Intelligence on this Mac, which cannot be used now (\(unavailable)). Answers still appear."))
+                } else if !points.isEmpty {
+                    store.cards.insert(Card(summary: points), at: 0)
+                    store.saveSession()
+                }
+                store.flushSummary(force: false)
+            }
+        }
+    }
+
+    // MARK: Saving
+
+    /// The meeting as JSON: summaries and answers (with the questions asked about them) in the order they came.
+    func sessionJSON() -> Data? {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        iso.timeZone = .current
+        let entries: [[String: Any]] = cards.reversed().filter { !$0.busy || !$0.answer.isEmpty }.map { card in
+            if let summary = card.summary {
+                return ["type": "summary", "time": iso.string(from: card.time), "points": summary]
+            }
+            var entry: [String: Any] = [
+                "type": "answer",
+                "time": iso.string(from: card.time),
+                "utterances": card.lines.map { line -> [String: Any] in
+                    let speaker = line.hasPrefix("[me ") ? "me" : line.hasPrefix("[others ") ? "others" : ""
+                    let text = line.firstIndex(of: "]").map { line[line.index(after: $0)...].trimmingCharacters(in: .whitespaces) } ?? line
+                    return ["speaker": speaker, "text": text, "line": line]
+                },
+                "answer": card.answer,
+                "followUps": card.followUps.map { ["question": $0.question, "answer": $0.answer] },
+                "seconds": NSDecimalNumber(string: String(format: "%.1f", card.seconds)),
+            ]
+            if card.state == .failed { entry["error"] = card.error }
+            return entry
+        }
+        let session: [String: Any] = [
+            "startedAt": iso.string(from: sessionStarted),
+            "savedAt": iso.string(from: Date()),
+            "repositories": repos,
+            "services": chosenServers.map(\.name),
+            "model": options.model,
+            "entries": entries,
+        ]
+        return try? JSONSerialization.data(withJSONObject: session, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
+    var sessionFile: String {
+        let format = DateFormatter()
+        format.dateFormat = "yyyyMMdd-HHmmss"
+        return Store.sessionsDirectory + "/" + format.string(from: sessionStarted) + ".json"
+    }
+
+    /// Kept up to date while the window is open, so the meeting can be looked at afterwards.
+    func saveSession() {
+        guard !options.sample, !cards.isEmpty, let data = sessionJSON() else { return }
+        try? FileManager.default.createDirectory(atPath: Store.sessionsDirectory, withIntermediateDirectories: true)
+        try? data.write(to: URL(fileURLWithPath: sessionFile), options: .atomic)
+    }
+
+    /// Saves a copy where the user chooses.
+    func exportSession() {
+        guard let data = sessionJSON() else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "meeting-" + (sessionFile as NSString).lastPathComponent
+        panel.message = "Summaries and answers from this meeting, with the questions asked about them"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try data.write(to: url, options: .atomic) } catch {
+            show(Notice(id: "export", kind: .error, title: "Could not save the file", message: error.localizedDescription))
+        }
     }
 
     func show(_ notice: Notice) {
@@ -1006,14 +1240,15 @@ final class Store: ObservableObject {
                 let lowered = text.lowercased()
                 if ["login", "log in", "sign in", "authenticat", "api key", "oauth", "token"].contains(where: lowered.contains) {
                     show(Notice(id: "claude", kind: .error, title: "Claude Code needs you to sign in",
-                                message: "Run claude auth login in a terminal, then try again with Look Further or a new question."))
+                                message: "Run claude auth login in a terminal, then ask again from the card."))
                 }
             } else if !deeper && (text == "·" || text.isEmpty) {
                 cards.removeAll { $0 === card }
             } else {
-                if deeper { card.details.append(text) } else { card.answer = text }
+                if deeper, !card.followUps.isEmpty { card.followUps[card.followUps.count - 1].answer = text } else { card.answer = text }
                 card.state = .done
             }
+            saveSession()
             sendHead()
         default:
             break
@@ -1052,9 +1287,12 @@ final class Store: ObservableObject {
             guard !batches.isEmpty else {
                 status = "Replay finished"
                 listening = false
+                flushSummary(force: true)
                 return
             }
-            investigate(Card(lines: batches.removeFirst()))
+            let batch = batches.removeFirst()
+            batch.forEach { heard($0) }
+            investigate(Card(lines: batch))
         }
         next()
         replayTimer = Timer.scheduledTimer(withTimeInterval: options.replayInterval, repeats: true) { timer in
@@ -1064,6 +1302,7 @@ final class Store: ObservableObject {
                     timer.invalidate()
                     Store.shared.status = "Replay finished"
                     Store.shared.listening = false
+                    Store.shared.flushSummary(force: true)
                 }
             }
         }
@@ -1081,7 +1320,7 @@ final class Store: ObservableObject {
             """
         first.state = .done
         first.seconds = 21
-        first.details = ["""
+        first.followUps = [("失敗し続けたらどうなる？", """
             5 回失敗すると `dead` キューに入り、Slack の #alerts に通知されます（`app/jobs/payment_webhook_job.rb:30`）。
 
             | 回数 | 待ち時間 | 備考 |
@@ -1094,7 +1333,7 @@ final class Store: ObservableObject {
             ```
             1. 失敗を記録する
             2. `dead` キューに入れる
-            """]
+            """)]
         let second = Card(lines: [
             "[me 300.2-303.9 recv 304.5s] ユーザー削除の API って論理削除でしたっけ、物理削除でしたっけ",
             "[others 304.0-306.1 recv 306.8s] 確か論理削除だったと思うんですけど",
@@ -1189,6 +1428,17 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            if !store.choosing {
+                Button {
+                    store.exportSession()
+                } label: {
+                    Image(systemName: "square.and.arrow.up").foregroundStyle(Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .disabled(store.cards.isEmpty)
+                .help("Save as JSON (it is also saved automatically in \((Store.sessionsDirectory as NSString).abbreviatingWithTildeInPath))")
+                .accessibilityLabel("Save as JSON")
+            }
             Button {
                 store.keepOnTop.toggle()
             } label: {
@@ -1544,6 +1794,10 @@ struct CardView: View {
     @EnvironmentObject var store: Store
 
     var body: some View {
+        if let summary = card.summary { SummaryRow(card: card, points: summary) } else { answerCard }
+    }
+
+    private var answerCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(card.time, style: .time)
@@ -1574,14 +1828,15 @@ struct CardView: View {
                     .accessibilityLabel("Copy")
                     .disabled(card.fullText.isEmpty)
                     Button {
-                        store.goDeeper(card)
+                        card.asking.toggle()
                     } label: {
-                        Image(systemName: "magnifyingglass")
+                        Image(systemName: "bubble.left")
                     }
                     .buttonStyle(SquareIconButtonStyle())
-                    .help("Look Further")
-                    .accessibilityLabel("Look Further")
+                    .help("Ask a question or what to look into")
+                    .accessibilityLabel("Ask")
                 }
+                if card.asking { QuestionField(card: card) }
             }
         }
         .padding(12)
@@ -1611,12 +1866,15 @@ struct CardView: View {
         if !card.answer.isEmpty {
             markdown(card.answer)
         }
-        ForEach(Array(card.details.enumerated()), id: \.offset) { _, detail in
+        ForEach(Array(card.followUps.enumerated()), id: \.offset) { _, followUp in
             Divider()
                 .padding(.top, 4)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Further findings").font(.caption).bold().foregroundStyle(.secondary)
-                markdown(detail)
+                Text("\(Text("You").bold()) \(followUp.question)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                if !followUp.answer.isEmpty { markdown(followUp.answer) }
             }
         }
         if card.busy {
@@ -1646,6 +1904,75 @@ struct CardView: View {
         guard let close = line.firstIndex(of: "]") else { return ("", line) }
         let speaker = line.hasPrefix("[me ") ? "Me" : "Others"
         return (speaker, line[line.index(after: close)...].trimmingCharacters(in: .whitespaces))
+    }
+}
+
+/// A summary of what was just said. Only outlined, so that it is told apart from the answers.
+struct SummaryRow: View {
+    @ObservedObject var card: Card
+    let points: [String]
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("Summary").font(.caption).bold()
+                Text(card.time, style: .time).font(.caption)
+                Spacer()
+                Button {
+                    store.cards.removeAll { $0 === card }
+                    store.saveSession()
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(.borderless)
+                .help("Remove")
+                .accessibilityLabel("Remove summary")
+            }
+            .foregroundStyle(.secondary)
+            Text(points.map { "・" + $0 }.joined(separator: "\n"))
+                .font(.callout)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.25)))
+    }
+}
+
+/// The field under a card for asking claude about it. Return sends; Option-Return starts a new line.
+struct QuestionField: View {
+    @ObservedObject var card: Card
+    @EnvironmentObject var store: Store
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            TextField("Ask about this, or what to look into", text: $card.draft, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(3...8)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                .overlay(RoundedRectangle(cornerRadius: 8)
+                    .stroke(focused ? Color.accentColor.opacity(0.6) : Color.secondary.opacity(0.3)))
+                .focused($focused)
+                .onSubmit { store.ask(card, card.draft) }
+                .onExitCommand { card.asking = false }
+            Button {
+                store.ask(card, card.draft)
+            } label: {
+                Image(systemName: "arrow.up.circle.fill").font(.system(size: 20))
+            }
+            .buttonStyle(.borderless)
+            .disabled(card.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .help("Send")
+            .accessibilityLabel("Send")
+        }
+        .onAppear { focused = true }
     }
 }
 
