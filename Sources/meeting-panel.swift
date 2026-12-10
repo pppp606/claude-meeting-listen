@@ -890,6 +890,11 @@ final class Store: ObservableObject {
     private var logOffset: UInt64 = 0
     private var logRemainder = ""
     private var logTimer: Timer?
+    nonisolated static let transcriptsDirectory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/transcripts"
+    /// The transcriber's full transcripts (JSONL) this meeting was heard in: a new one each time the window starts the
+    /// transcriber, so stopping and listening again can add one, and one started elsewhere may hold other meetings too.
+    var transcriptFiles: [String] = []
     static let reviewLog = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
         ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/review.log"
     static let currentLog = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
@@ -950,6 +955,7 @@ final class Store: ObservableObject {
         guard !repos.isEmpty else { return }
         choosing = false
         sessionStarted = Date()
+        transcriptFiles = []
         // Keep the order people are used to: new ones go last, and the oldest unchosen ones make room.
         var list = recent + repos.filter { !recent.contains($0) }
         while list.count > 8, let drop = list.firstIndex(where: { !repos.contains($0) }) { list.remove(at: drop) }
@@ -1077,6 +1083,7 @@ final class Store: ObservableObject {
         DispatchQueue.global().async {
             var error = ""
             var started = false
+            var transcript: String?
             // Resumed right after Stop: let the transcriber that stop.sh is ending go first, or it would be taken
             // for one that is running.
             if stopping {
@@ -1085,8 +1092,21 @@ final class Store: ObservableObject {
             if !transcriberRunning() {
                 let out = runScript("start.sh", options.transcriberArgs, wait: true)
                 if out.hasPrefix("Error") { error = out.trimmingCharacters(in: .whitespacesAndNewlines) } else { started = true }
+                // "Transcription started: <file>"
+                if let line = out.split(separator: "\n").first(where: { $0.hasPrefix("Transcription started: ") }) {
+                    transcript = String(line.dropFirst("Transcription started: ".count)).trimmingCharacters(in: .whitespaces)
+                }
             }
-            DispatchQueue.main.async { Store.shared.startFollowing(error: error, startedTranscriber: started) }
+            // A transcriber started elsewhere writes to the newest file.
+            if transcript == nil, error.isEmpty,
+               let names = try? FileManager.default.contentsOfDirectory(atPath: Store.transcriptsDirectory),
+               let newest = names.filter({ $0.hasSuffix(".jsonl") }).max() {
+                transcript = Store.transcriptsDirectory + "/" + newest
+            }
+            DispatchQueue.main.async {
+                if let transcript, !Store.shared.transcriptFiles.contains(transcript) { Store.shared.transcriptFiles.append(transcript) }
+                Store.shared.startFollowing(error: error, startedTranscriber: started)
+            }
         }
     }
 
@@ -1492,6 +1512,7 @@ final class Store: ObservableObject {
             "services": chosenServers.map(\.name),
             "model": options.model,
             "suggestQuestions": suggesting,
+            "transcripts": transcriptFiles,
             "usage": ["answers": (usage[.answers] ?? Usage()).json, "reviewer": (usage[.reviewer] ?? Usage()).json,
                       "triage": (usage[.triage] ?? Usage()).json, "total": totalUsage.json],
             "entries": entries,

@@ -58,7 +58,7 @@ The two skills are examples. They share one transcript stream, so only one can r
 
 After a meeting shown in meeting-panel (below), `/meeting-recap` reads the JSON it saved (a file you name, a
 `meeting-*.json` in the repository, or the newest in `~/.local/share/meeting-listen/panel-sessions/`) and picks up the
-work: tasks with the words they are based on and the code involved, questions still open, and what was settled. It checks
+work from the full transcripts it points to (or from its entries alone, if those are not on this Mac): tasks with the words they are based on and the code involved, questions still open, and what was settled. It checks
 them against the repository (do the evidence lines still say that, was it done since), then does what you choose: start on
 one, write the list to a Markdown file, or draft issues and create only the ones you approve.
 
@@ -227,7 +227,9 @@ button in the header saves a copy elsewhere (it opens in the first repository lo
 `{"type": "answer", "time", "utterances": [{"speaker", "text", "line"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
 (and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` with the
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
-`startedAt`, `repositories`, `services`, `model` and `suggestQuestions`. Clicking the status at the left of the header ("Listening")
+`startedAt`, `repositories`, `services`, `model`, `suggestQuestions` and `transcripts`: the paths of the transcriber's
+full transcripts (`transcripts/<started>.jsonl`) the meeting was heard in, on this Mac. Stopping and listening again can
+add one; a transcriber started outside the window may hold other meetings too, so read only from `startedAt` to `savedAt`. Clicking the status at the left of the header ("Listening")
 stops listening (and the transcriber, if the window started it) and keeps the answers. Hovering the stopped status offers
 **Click to listen again**, which listens again in the same meeting with the same claude, and **New Meeting** (also ⌘N), which saves the
 meeting, clears the cards, the claude conversations and the token count, and goes back to choosing repositories and

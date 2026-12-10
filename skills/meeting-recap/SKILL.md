@@ -27,6 +27,7 @@ from today, take it and say which one you took.
 ```
 {
   "startedAt", "savedAt", "repositories": [paths], "services": [MCP servers searched], "model",
+  "transcripts": [paths of the full transcripts, on the Mac that saved it],
   "entries": [ … oldest first … ],
   "usage": { … tokens, ignore … }
 }
@@ -43,25 +44,50 @@ Each entry has a `type`:
   documents. `kind` (`conflict`, `premise`, `impact`), `issue`, `question`, `evidence`, and `status`: `resolved` (the user
   marked it settled in the meeting), `dismissed` (the user said it is not needed: leave it out), or `open` (nobody marked it).
 
-The file is not a full transcript: only the lines that led to an answer or a suggestion are there, plus the summaries.
+The entries hold only the lines that led to an answer or a suggestion. **The full transcript is in the files under
+`transcripts`** (JSONL, one utterance a line: `speaker` `me` or `others`, `text`, `receivedAt` in seconds since the
+transcriber started, `final`). A file is named after when the transcriber started (`20261210-103012.jsonl`, local time),
+and may hold more than this meeting, so keep only the utterances from `startedAt` to `savedAt`. Print them compactly,
+without the confidence fields, for example:
+
+```sh
+python3 - meeting.json <<'PY'
+import json, sys, os, datetime as dt
+m = json.load(open(sys.argv[1]))
+start, end = (dt.datetime.fromisoformat(m[k]).replace(tzinfo=None) for k in ("startedAt", "savedAt"))
+for path in m.get("transcripts", []):
+    if not os.path.exists(path): print("missing:", path); continue
+    began = dt.datetime.strptime(os.path.basename(path)[:15], "%Y%m%d-%H%M%S")
+    for line in open(path, encoding="utf-8"):
+        u = json.loads(line)
+        if not u.get("final", True): continue
+        t = began + dt.timedelta(seconds=u["receivedAt"])
+        if start <= t <= end: print(t.strftime("%H:%M:%S"), u["speaker"], u["text"])
+PY
+```
+
+A long meeting is a long transcript: write it to a file in a temporary folder and read it in parts rather than all at once.
+If `transcripts` is missing or the files are not on this Mac (the JSON came from someone else), say so and work from the
+entries alone.
 
 ## 3. Recap and pick up the work
 
-Read the whole file (it is small), then give the user, in their language:
+Read the full transcript first, then the entries: the transcript is what was said, and the entries are what the panel
+made of parts of it (answers checked in the code, suggestions with evidence, rough summaries). Then give the user, in their language:
 
 1. **What it was about**: two or three lines from the summaries and answers, with the date and repositories.
 2. **Work to do**: what someone has to act on, one item each, with
    - what to do, in a sentence;
-   - what it is based on: the entry's time and the words said (quote briefly);
+   - what it is based on: the time and the words said in the transcript (quote briefly);
    - the code involved, from the evidence (`path:line`), if any;
    - whether it looks done already (see below).
-   Sources: things decided or asked for in the summaries and utterances ("〜するようにします", "次回までに調べて"),
+   Sources: things decided or asked for in the transcript ("〜するようにします", "次回までに調べて", "〜さんお願いします"),
    answers that show a gap ("not implemented yet", "only handles …"), and follow-up answers.
 3. **Still open**: `suggestion` entries with `status` `open`, and questions the answers could not settle. These need a
    person's answer before building; say who seems to own each only if the meeting said so.
-4. **Settled**: `resolved` suggestions, as decisions, in one line each.
+4. **Settled**: decisions the transcript shows were agreed, and `resolved` suggestions, in one line each.
 
-Leave out `dismissed` suggestions, small talk, and anything only a summary hints at without the meeting saying it plainly;
+Leave out `dismissed` suggestions, small talk, and anything the transcript does not say plainly;
 if something is unclear, put it under "Still open" rather than inventing a task. Never fill in an assignee or a deadline
 that was not said. Keep it short: a meeting usually yields a handful of items, not dozens.
 
