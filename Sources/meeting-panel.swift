@@ -1883,10 +1883,15 @@ struct ContentView: View {
                 Button {
                     store.newMeeting()
                 } label: {
-                    Image(systemName: "square.and.pencil").foregroundStyle(Color.secondary)
+                    Text("New Meeting")
+                        .font(.caption)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.4)))
                 }
-                .buttonStyle(.borderless)
-                .help("New Meeting (⌘N): stops listening, saves this meeting, and starts over with the repositories to choose")
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("Stops listening, saves this meeting, and starts over with the repositories to choose (⌘N)")
                 .accessibilityLabel("New Meeting")
             }
             if !store.choosing {

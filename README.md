@@ -223,7 +223,7 @@ button in the header saves a copy elsewhere. Each entry is `{"type": "summary", 
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
 `startedAt`, `repositories`, `services`, `model` and `suggestQuestions`. Clicking the status at the left of the header ("Listening")
 stops listening (and the transcriber, if the window started it) and keeps the answers; clicking it again listens again with
-the same claude. Hovering it says which. **New Meeting** (the pencil in the header, or ⌘N) stops listening, saves the meeting, clears the
+the same claude. Hovering it says which. **New Meeting** (in the header, or ⌘N) stops listening, saves the meeting, clears the
 cards, the claude conversations and the token count, and goes back to choosing repositories and services for the next
 meeting, which is saved to a file of its own. Quitting the window stops the
 transcriber if the window started it.
