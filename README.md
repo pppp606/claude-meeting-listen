@@ -43,7 +43,7 @@ If the microphone cannot be used, the tool prints a warning and transcribes only
 ## Letting Claude Code listen to a meeting
 
 ```sh
-make install     # installs two skills and the tool into ~/.claude/skills/
+make install     # installs three skills and the tool into ~/.claude/skills/
 ```
 
 Start Claude Code in the repository you want it to work in and type the name of a skill. Tell it to stop when the meeting is over.
@@ -55,6 +55,12 @@ Transcripts stay in `~/.local/share/meeting-listen/transcripts/`.
 | `/meeting-issues` | Collects bugs, action items, and agreed changes as issue drafts | After the meeting, shows the drafts and runs `gh issue create` only for the ones you approve |
 
 The two skills are examples. They share one transcript stream, so only one can run at a time.
+
+After a meeting shown in meeting-panel (below), `/meeting-recap` reads the JSON it saved (a file you name, a
+`meeting-*.json` in the repository, or the newest in `~/.local/share/meeting-listen/panel-sessions/`) and picks up the
+work: tasks with the words they are based on and the code involved, questions still open, and what was settled. It checks
+them against the repository (do the evidence lines still say that, was it done since), then does what you choose: start on
+one, write the list to a Markdown file, or draft issues and create only the ones you approve.
 
 ## How the transcript reaches Claude Code in real time
 
