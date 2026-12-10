@@ -1842,18 +1842,18 @@ struct ContentView: View {
                     store.statusHovered = false
                     store.startListening()
                 } label: {
-                    Label("Resume", systemImage: "play.fill")
+                    hint("play.fill", "Click to listen again", tint: .accentColor)
                 }
-                .buttonStyle(StatusButtonStyle(tint: .accentColor))
+                .buttonStyle(.plain)
                 .help("Listen again, in this meeting")
-                .accessibilityLabel("Resume")
+                .accessibilityLabel("Listen again")
                 Button {
                     store.statusHovered = false
                     store.newMeeting()
                 } label: {
-                    Label("New Meeting", systemImage: "plus")
+                    hint("plus", "New Meeting", tint: .secondary)
                 }
-                .buttonStyle(StatusButtonStyle(tint: .secondary))
+                .buttonStyle(.plain)
                 .help("Save this meeting and start over with the repositories to choose (⌘N)")
                 .accessibilityLabel("New Meeting")
             } else {
@@ -1890,6 +1890,24 @@ struct ContentView: View {
         }
         .contentShape(Rectangle())
         .onHover { store.statusHovered = $0 }
+    }
+
+    /// What the status turns into while hovered: an icon and what a click does, on a light background.
+    private func hint(_ symbol: String, _ text: String, tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 10, height: 10)
+            Text(text)
+                .font(.callout)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.12)))
+        .contentShape(Rectangle())
+        .fixedSize()
     }
 
     private var header: some View {
@@ -2256,23 +2274,6 @@ struct NoticeView: View {
 }
 
 /// A square button with an icon in it, darker while pressed.
-/// The small buttons that take the place of the status while it is hovered.
-struct StatusButtonStyle: ButtonStyle {
-    let tint: Color
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout)
-            .labelStyle(.titleAndIcon)
-            .foregroundStyle(tint == .secondary ? Color.primary : Color.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 6).fill(tint == .secondary ? Color.secondary.opacity(0.15) : tint)
-                .opacity(configuration.isPressed ? 0.7 : 1))
-            .fixedSize()
-    }
-}
-
 struct SquareIconButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
