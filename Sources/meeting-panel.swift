@@ -1833,40 +1833,69 @@ struct ContentView: View {
         !store.choosing && options.replay == nil && !options.sample && store.status != "Starting"
     }
 
+    /// Listening: hovering says a click stops it. Stopped: hovering offers to resume this meeting or start a new one.
+    private var status: some View {
+        let hovered = store.statusHovered && canToggleListening
+        return HStack(spacing: 6) {
+            if hovered && !store.listening {
+                Button {
+                    store.statusHovered = false
+                    store.startListening()
+                } label: {
+                    Label("Resume", systemImage: "play.fill")
+                }
+                .buttonStyle(StatusButtonStyle(tint: .accentColor))
+                .help("Listen again, in this meeting")
+                .accessibilityLabel("Resume")
+                Button {
+                    store.statusHovered = false
+                    store.newMeeting()
+                } label: {
+                    Label("New Meeting", systemImage: "plus")
+                }
+                .buttonStyle(StatusButtonStyle(tint: .secondary))
+                .help("Save this meeting and start over with the repositories to choose (⌘N)")
+                .accessibilityLabel("New Meeting")
+            } else {
+                Button {
+                    guard canToggleListening, store.listening else { return }
+                    store.stopListening()
+                } label: {
+                    HStack(spacing: 6) {
+                        if hovered {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(Color.red)
+                                .frame(width: 10, height: 10)
+                        } else {
+                            Circle()
+                                .fill(store.listening ? Color.red : Color.secondary.opacity(0.5))
+                                .frame(width: 8, height: 8)
+                                .frame(width: 10, height: 10)
+                        }
+                        Text(hovered ? "Click to stop listening" : store.status)
+                            .font(.callout)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(hovered ? Color.secondary.opacity(0.12) : Color.clear))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(canToggleListening && store.listening ? "Stop listening. The answers stay." : "")
+                .accessibilityLabel(store.listening ? "Stop listening" : store.status)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { store.statusHovered = $0 }
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
-            Button {
-                guard canToggleListening else { return }
-                if store.listening { store.stopListening() } else { store.startListening() }
-            } label: {
-                let hint = store.statusHovered && canToggleListening
-                HStack(spacing: 6) {
-                    if hint {
-                        Image(systemName: store.listening ? "stop.fill" : "play.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(store.listening ? Color.red : Color.accentColor)
-                            .frame(width: 10, height: 10)
-                    } else {
-                        Circle()
-                            .fill(store.listening ? Color.red : Color.secondary.opacity(0.5))
-                            .frame(width: 8, height: 8)
-                            .frame(width: 10, height: 10)
-                    }
-                    Text(hint ? (store.listening ? "Click to stop listening" : "Click to listen again") : store.status)
-                        .font(.callout)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(RoundedRectangle(cornerRadius: 6).fill(hint ? Color.secondary.opacity(0.12) : Color.clear))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .onHover { store.statusHovered = $0 }
-            .help(canToggleListening ? (store.listening ? "Stop listening. The answers stay." : "Listen again") : "")
-            .accessibilityLabel(store.listening ? "Stop listening" : "Listen again")
-            .padding(.leading, -6)
+            status
+                .padding(.leading, -6)
             Spacer()
             Text(store.repos.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))
                 .font(.caption)
@@ -1878,21 +1907,6 @@ struct ContentView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .help(store.usageHelp)
-            }
-            if store.canStartNewMeeting {
-                Button {
-                    store.newMeeting()
-                } label: {
-                    Text("New Meeting")
-                        .font(.caption)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.4)))
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help("Stops listening, saves this meeting, and starts over with the repositories to choose (⌘N)")
-                .accessibilityLabel("New Meeting")
             }
             if !store.choosing {
                 Button {
@@ -2242,6 +2256,23 @@ struct NoticeView: View {
 }
 
 /// A square button with an icon in it, darker while pressed.
+/// The small buttons that take the place of the status while it is hovered.
+struct StatusButtonStyle: ButtonStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout)
+            .labelStyle(.titleAndIcon)
+            .foregroundStyle(tint == .secondary ? Color.primary : Color.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6).fill(tint == .secondary ? Color.secondary.opacity(0.15) : tint)
+                .opacity(configuration.isPressed ? 0.7 : 1))
+            .fixedSize()
+    }
+}
+
 struct SquareIconButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
