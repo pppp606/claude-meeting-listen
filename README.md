@@ -217,7 +217,7 @@ raised. It is meant for that alone, not for minutes or running the meeting.
 
 The meeting's summaries and answers, with the questions asked about them, are saved as JSON while the window is open, in
 `~/.local/share/meeting-listen/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in); the share
-button in the header saves a copy elsewhere. Each entry is `{"type": "summary", "time", "points"}` or
+button in the header saves a copy elsewhere (it opens in the first repository looked into). Each entry is `{"type": "summary", "time", "points"}` or
 `{"type": "answer", "time", "utterances": [{"speaker", "text", "line"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
 (and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` with the
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under

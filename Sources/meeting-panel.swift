@@ -1518,6 +1518,8 @@ final class Store: ObservableObject {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "meeting-" + (sessionFile as NSString).lastPathComponent
+        // Opens in the (first) repository looked into, where the meeting's notes most likely belong.
+        if let repo = repos.first { panel.directoryURL = URL(fileURLWithPath: repo, isDirectory: true) }
         panel.message = "Summaries and answers from this meeting, with the questions asked about them"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try data.write(to: url, options: .atomic) } catch {
