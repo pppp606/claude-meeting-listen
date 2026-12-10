@@ -1144,7 +1144,7 @@ final class Store: ObservableObject {
             status = "Not listening"
             if error.contains("cannot run start.sh") {
                 show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
-                            message: "Run make install in the meetlint repository. (\(options.bin) has no start.sh.)"))
+                            message: "Run install.sh from a Meetlint release, or make install in the repository. (\(options.bin) has no start.sh.)"))
             } else {
                 show(Notice(id: "transcriber", kind: .error, title: "Could not start transcribing", message: error))
             }
@@ -1177,7 +1177,7 @@ final class Store: ObservableObject {
         } catch {
             status = "Not listening"
             show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
-                        message: "Run make install in the meetlint repository. (\(error.localizedDescription))"))
+                        message: "Run install.sh from a Meetlint release, or make install in the repository. (\(error.localizedDescription))"))
         }
     }
 

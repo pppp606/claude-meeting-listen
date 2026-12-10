@@ -8,7 +8,7 @@ look up technical questions in your repository, or collect the issues the meetin
 
 ## Requirements
 
-- macOS 26 or later and Xcode (`swiftc`). No external libraries.
+- macOS 26 or later on Apple silicon. Xcode (`swiftc`) to build it yourself; a release comes built. No external libraries.
 - The "System Audio Recording" and "Microphone" permissions for the terminal you launch it from
   (System Settings → Privacy & Security → Screen & System Audio Recording, and → Microphone).
 - The speech recognition model for the language you transcribe. The default language is Japanese (`ja-JP`).
@@ -45,6 +45,10 @@ If the microphone cannot be used, the tool prints a warning and transcribes only
 ```sh
 make install     # installs three skills and the tool into ~/.claude/skills/
 ```
+
+Without Xcode, download `meetlint-<version>.zip` from [Releases](https://github.com/pppp606/meetlint/releases), unzip it,
+and run `./install.sh` in it: the same, with the binaries already built (for Apple silicon, signed and notarized).
+`make dist` builds such a release (see `scripts/dist.sh` for signing and notarizing).
 
 Start Claude Code in the repository you want it to work in and type the name of a skill. Tell it to stop when the meeting is over.
 Transcripts stay in `~/.local/share/meeting-listen/transcripts/`.

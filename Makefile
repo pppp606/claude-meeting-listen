@@ -2,7 +2,7 @@ SKILLS_DIR := $(HOME)/.claude/skills
 # make install STATUSLINE=no leaves ~/.claude/settings.json alone.
 STATUSLINE ?= yes
 
-.PHONY: build install uninstall
+.PHONY: build install uninstall dist
 
 build: build/meeting-listen build/meeting-panel
 
@@ -15,16 +15,13 @@ build/meeting-panel: Sources/meeting-panel.swift
 	mkdir -p build
 	swiftc -O -parse-as-library Sources/meeting-panel.swift -o build/meeting-panel
 
-# Installs the skills as personal Claude Code skills (available from any repository).
-# The transcriber and its scripts live under meeting-listen; the other skills refer to them there.
+# Installs the skills as personal Claude Code skills (available from any repository); see install.sh.
 install: build
-	mkdir -p $(SKILLS_DIR)/meeting-listen/bin $(SKILLS_DIR)/meeting-issues $(SKILLS_DIR)/meeting-recap
-	cp skills/meeting-listen/SKILL.md $(SKILLS_DIR)/meeting-listen/SKILL.md
-	cp skills/meeting-listen/bin/*.sh build/meeting-listen build/meeting-panel $(SKILLS_DIR)/meeting-listen/bin/
-	chmod +x $(SKILLS_DIR)/meeting-listen/bin/*
-	cp skills/meeting-issues/SKILL.md $(SKILLS_DIR)/meeting-issues/SKILL.md
-	cp skills/meeting-recap/SKILL.md $(SKILLS_DIR)/meeting-recap/SKILL.md
-	@if [ "$(STATUSLINE)" != no ]; then python3 scripts/statusline-settings.py add || true; fi
+	SKILLS_DIR=$(SKILLS_DIR) STATUSLINE=$(STATUSLINE) ./install.sh
+
+# A release to hand out: dist/meetlint-<version>.zip for Apple silicon, signed and notarized when it can be (see scripts/dist.sh).
+dist:
+	scripts/dist.sh
 
 uninstall:
 	@python3 scripts/statusline-settings.py remove || true
