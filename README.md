@@ -1,4 +1,4 @@
-# claude-meeting-listen
+# Meetlint
 
 A command-line tool that captures the audio playing on your Mac (for example, the other participants in an online meeting)
 and your microphone, and transcribes both in real time with Apple's on-device speech recognition (SpeechAnalyzer / SpeechTranscriber).
@@ -217,7 +217,10 @@ raised. It is meant for that alone, not for minutes or running the meeting.
   checked together next. It is cleared after every reply (each reply is in `review.log`), and told the questions suggested
   so far with their state, so that it does not repeat them. A suggestion appears even if the meeting has moved on.
 - A suggestion is an orange card: the kind, what is assumed and what the code says, the question to read out, and the
-  evidence (`repository/path:line` or a page). Mark it **Settled** (check mark) or **Not needed** (thumbs down) to dim it;
+  evidence (`repository/path:line` or a page). Like an answer, it appears as the reviewer writes it, once it has named
+  the kind, and fills in as the reply comes; if the finished reply does not back it with a question and evidence, it is
+  taken away. Its buttons come once it is written. While the reviewer works, the line above the cards says so, with the
+  tool it is using (`Checking what was said · Searching Notion: …`). Mark it **Settled** (check mark) or **Not needed** (thumbs down) to dim it;
   copy the question, or ask about it under the card as with an answer.
 - In a `--replay` file, a batch whose first line is `@check` goes to the reviewer.
 
@@ -268,7 +271,7 @@ on the git history, and specs, PRDs and decisions often live in Notion, Linear, 
 4. Click **Start Listening**. Whenever a question touches status, plans, schedules, specs or decisions, Claude searches the
    services alongside the code, even if nobody names them ("Is that implemented already?"). When someone asks whether
    something is done, it checks both the ticket and the git history, says so if they disagree, and cites each page it
-   used by its title and URL.
+   used by the service's name, its title and URL (`Notion: Release plan https://…`).
 
 Where a server comes from is shown under its name:
 

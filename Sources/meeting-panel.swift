@@ -442,7 +442,7 @@ final class Investigator {
         The user reads your answer in a small window in the middle of the meeting:
         - Write in \(options.language).
         - Start with the conclusion in one or two sentences, then up to three pieces of evidence as `repository/path:line`
-          (the repository's folder name, then the path inside it)\(servers.isEmpty ? "" : " or as a page's title and URL") with a few words each.
+          (the repository's folder name, then the path inside it)\(servers.isEmpty ? "" : " or, for a page from a service, as the service's name, the page's title and its URL (`Notion: Release plan https://…`)") with a few words each.
           Six lines at most, no headings, no blank lines. Leave out what the question did not ask about.
         - Prioritize speed: searches and file reads first\(servers.isEmpty ? "" : ", searching the code and the services in parallel"). Say plainly what you could not verify; never state a guess as a fact.
         - The transcript contains speech recognition errors. Map words to similar-sounding names in the repository, and say that you did.
@@ -499,7 +499,7 @@ final class Investigator {
         KIND: conflict, premise or impact
         ISSUE: one or two sentences: what is assumed or decided, and what the code or documents say. Say which part you infer rather than read.
         QUESTION: one question to read out as it is, addressed to the participants: natural, specific, naming the feature and the alternatives.
-        EVIDENCE: repository/path:line (the repository's folder name, then the path inside it)\(servers.isEmpty ? "" : ", or a page's title and URL"), then a few words on what it shows
+        EVIDENCE: repository/path:line (the repository's folder name, then the path inside it)\(servers.isEmpty ? "" : ", or for a page from a service, the service's name, the page's title and its URL (`Notion: Release plan https://…`)"), then a few words on what it shows
         (one EVIDENCE line for each piece, up to three.)
         Write ISSUE and QUESTION in \(options.language). The transcript has speech recognition errors: map words to
         similar-sounding names in the repository.
@@ -702,25 +702,49 @@ struct Suggestion {
     /// A block without a question or evidence is dropped.
     static func parse(_ reply: String) -> [Suggestion] {
         reply.components(separatedBy: "\n---").compactMap { block in
-            var fields: [String: String] = [:]
-            var evidence: [String] = []
-            var last = ""
-            for raw in block.split(whereSeparator: \.isNewline) {
-                let line = raw.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "*-"))
-                    .trimmingCharacters(in: .whitespaces)
-                if let colon = line.firstIndex(of: ":"),
-                   case let key = line[..<colon].uppercased(), ["KIND", "ISSUE", "QUESTION", "EVIDENCE"].contains(key) {
-                    let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                    if key == "EVIDENCE" { evidence.append(value) } else { fields[key] = value }
-                    last = key
-                } else if !line.isEmpty, last == "ISSUE" || last == "QUESTION" {
-                    fields[last, default: ""] += " " + line   // a field that went on to the next line
-                }
-            }
+            let (fields, evidence, _) = Self.fields(block)
             guard let question = fields["QUESTION"], !question.isEmpty, !evidence.isEmpty else { return nil }
             let kind = Kind(rawValue: (fields["KIND"] ?? "").lowercased().trimmingCharacters(in: .punctuationCharacters)) ?? .conflict
             return Suggestion(kind: kind, issue: fields["ISSUE"] ?? "", question: question, evidence: Array(evidence.prefix(3)))
         }
+    }
+
+    /// A reply still being written, for showing it as it comes: each block once its KIND line names a kind and the next
+    /// field has begun, with whatever the other fields hold so far. A reply that starts with `·` has nothing to show.
+    static func parsePartial(_ reply: String) -> [Suggestion] {
+        let written = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !written.isEmpty, !written.hasPrefix("·") else { return [] }
+        var found: [Suggestion] = []
+        for block in written.components(separatedBy: "\n---") {
+            let (fields, evidence, keys) = Self.fields(block)
+            guard keys.count >= 2, let kindText = fields["KIND"],
+                  let kind = Kind(rawValue: kindText.lowercased().trimmingCharacters(in: .punctuationCharacters)) else { break }
+            found.append(Suggestion(kind: kind, issue: fields["ISSUE"] ?? "", question: fields["QUESTION"] ?? "",
+                                    evidence: Array(evidence.prefix(3))))
+        }
+        return found
+    }
+
+    /// The fields of one block, the EVIDENCE lines, and the keys in the order they began.
+    private static func fields(_ block: String) -> ([String: String], [String], [String]) {
+        var fields: [String: String] = [:]
+        var evidence: [String] = []
+        var keys: [String] = []
+        var last = ""
+        for raw in block.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "*-"))
+                .trimmingCharacters(in: .whitespaces)
+            if let colon = line.firstIndex(of: ":"),
+               case let key = line[..<colon].uppercased(), ["KIND", "ISSUE", "QUESTION", "EVIDENCE"].contains(key) {
+                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                if key == "EVIDENCE" { evidence.append(value) } else { fields[key] = value }
+                keys.append(key)
+                last = key
+            } else if !line.isEmpty, last == "ISSUE" || last == "QUESTION" {
+                fields[last, default: ""] += " " + line   // a field that went on to the next line
+            }
+        }
+        return (fields, evidence, keys)
     }
 }
 
@@ -732,8 +756,8 @@ final class Card: ObservableObject, Identifiable {
     let lines: [String]
     /// Set for a summary of what was just said, made on this Mac; such a card has no investigation.
     let summary: [String]?
-    /// Set for a question the reviewer suggests asking.
-    let suggestion: Suggestion?
+    /// Set for a question the reviewer suggests asking. It grows while the reviewer writes it (state .running).
+    @Published var suggestion: Suggestion?
     @Published var status = Suggestion.Status.open
     @Published var answer = ""
     /// What the user asked about this card afterwards, each with claude's answer ("" until it comes).
@@ -851,6 +875,8 @@ final class Store: ObservableObject {
     }
     /// The reviewer is checking what the meeting decided; shown above the cards.
     @Published var reviewing = false
+    /// The tool the reviewer is using right now ("Searching Notion: …"), shown on the line that says it is checking.
+    @Published var reviewActivity = ""
     /// The servers Claude Code lists that were not chosen; claude is started without them.
     var unchosenServers: [String] {
         let all = (baseServers ?? []) + repos.flatMap { repoServers[$0] ?? [] }
@@ -906,6 +932,9 @@ final class Store: ObservableObject {
     private var reviewerClearing = false
     private var checkLines: [String] = []
     private var reviewedLines: [String] = []
+    /// The reviewer's reply so far, and the cards shown from it while it is written.
+    private var reviewText = ""
+    private var reviewCards: [Card] = []
     /// The utterances of the last few minutes, given to the reviewer so that it knows what was already said.
     private var recentLines: [(time: Date, line: String)] = []
     private var flushTimer: Timer?
@@ -1115,7 +1144,7 @@ final class Store: ObservableObject {
             status = "Not listening"
             if error.contains("cannot run start.sh") {
                 show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
-                            message: "Run make install in the claude-meeting-listen repository. (\(options.bin) has no start.sh.)"))
+                            message: "Run make install in the meetlint repository. (\(options.bin) has no start.sh.)"))
             } else {
                 show(Notice(id: "transcriber", kind: .error, title: "Could not start transcribing", message: error))
             }
@@ -1148,7 +1177,7 @@ final class Store: ObservableObject {
         } catch {
             status = "Not listening"
             show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
-                        message: "Run make install in the claude-meeting-listen repository. (\(error.localizedDescription))"))
+                        message: "Run make install in the meetlint repository. (\(error.localizedDescription))"))
         }
     }
 
@@ -1185,7 +1214,10 @@ final class Store: ObservableObject {
         reviewer?.stop()
         reviewer = nil
         reviewing = false
+        reviewActivity = ""
         reviewerClearing = false
+        reviewText = ""
+        reviewCards = []
         checkLines = []
         reviewedLines = []
         recentLines = []
@@ -1281,11 +1313,40 @@ final class Store: ObservableObject {
             \(reviewedLines.joined(separator: "\n"))
             """)
         reviewing = true
+        reviewActivity = ""
     }
 
     private func handleReview(_ event: [String: Any]) {
         readLimits(event)
-        guard event["type"] as? String == "result" else { return }
+        switch event["type"] as? String {
+        case "stream_event":
+            guard reviewing, !reviewerClearing,
+                  let inner = event["event"] as? [String: Any],
+                  inner["type"] as? String == "content_block_delta",
+                  let delta = inner["delta"] as? [String: Any],
+                  delta["type"] as? String == "text_delta",
+                  let text = delta["text"] as? String else { return }
+            reviewText += text
+            for (index, suggestion) in Suggestion.parsePartial(reviewText).enumerated() {
+                if index < reviewCards.count { reviewCards[index].suggestion = suggestion } else { placeReviewCard(suggestion) }
+            }
+            return
+        case "assistant":
+            guard reviewing, let message = event["message"] as? [String: Any],
+                  let content = message["content"] as? [[String: Any]],
+                  content.contains(where: { $0["type"] as? String == "tool_use" }) else { return }
+            // What was written before a tool call is narration, not the reply.
+            reviewText = ""
+            dropReviewCards()
+            if let tool = content.last(where: { $0["type"] as? String == "tool_use" }) {
+                reviewActivity = describe(tool: tool["name"] as? String ?? "", input: tool["input"] as? [String: Any] ?? [:])
+            }
+            return
+        case "result":
+            break
+        default:
+            return
+        }
         count(event, as: .reviewer)
         if reviewerClearing {
             reviewerClearing = false
@@ -1293,6 +1354,7 @@ final class Store: ObservableObject {
         }
         guard reviewing else { return }
         reviewing = false
+        reviewActivity = ""
         let text = (event["result"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let seconds = (event["duration_ms"] as? Double ?? 0) / 1000
         let found = event["is_error"] as? Bool == true ? [] : Suggestion.parse(text)
@@ -1311,11 +1373,22 @@ final class Store: ObservableObject {
             try? handle.close()
         }
         if event["is_error"] as? Bool != true {
-            for suggestion in found.reversed() {
-                cards.insert(Card(suggestion: suggestion, lines: reviewedLines, seconds: seconds), at: 0)
+            // The cards shown while it was written take what the whole reply says; ones it does not back are taken away.
+            for (index, suggestion) in found.enumerated() {
+                let card = index < reviewCards.count ? reviewCards[index] : placeReviewCard(suggestion)
+                card.suggestion = suggestion
+                card.seconds = seconds
+                card.activity = ""
+                card.state = .done
             }
+            let unbacked = reviewCards.dropFirst(found.count)
+            cards.removeAll { card in unbacked.contains { $0 === card } }
+            reviewCards = []
             saveSession()
+        } else {
+            dropReviewCards()
         }
+        reviewText = ""
         // Start the next review from nothing but what it is given, so that the conversation does not grow all meeting.
         reviewerClearing = true
         reviewer?.send("/clear")
@@ -1325,7 +1398,27 @@ final class Store: ObservableObject {
         guard which === reviewer else { return }
         reviewer = nil
         reviewing = false
+        reviewActivity = ""
         reviewerClearing = false
+        reviewText = ""
+        dropReviewCards()
+    }
+
+    /// Shows a suggestion the reviewer is writing: on top, or under the one it wrote before in the same reply.
+    @discardableResult
+    private func placeReviewCard(_ suggestion: Suggestion) -> Card {
+        let card = Card(suggestion: suggestion, lines: reviewedLines, seconds: 0)
+        card.state = .running
+        card.activity = "Writing"
+        let index = reviewCards.last.flatMap { last in cards.firstIndex { $0 === last }.map { $0 + 1 } } ?? 0
+        cards.insert(card, at: index)
+        reviewCards.append(card)
+        return card
+    }
+
+    private func dropReviewCards() {
+        cards.removeAll { card in reviewCards.contains { $0 === card } }
+        reviewCards = []
     }
 
     /// What is left of the Claude plan's usage limits, from the rate_limit_event that claude prints with every request.
@@ -1821,9 +1914,12 @@ struct ContentView: View {
             if store.reviewing && !store.choosing {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
-                    Text("Checking what was said against the code…")
+                    Text(store.reviewActivity.isEmpty ? "Checking what was said against the code…"
+                         : "Checking what was said · " + store.reviewActivity)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     Spacer()
                 }
                 .padding(.horizontal, 14)
@@ -2394,14 +2490,16 @@ struct CardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            Text(suggestion.question)
-                .font(.body.weight(.semibold))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .padding(.leading, 10)
-                .overlay(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(open ? tint : Color.secondary.opacity(0.5)).frame(width: 3)
-                }
+            if !suggestion.question.isEmpty {   // empty while the reviewer is still writing the issue
+                Text(suggestion.question)
+                    .font(.body.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(open ? tint : Color.secondary.opacity(0.5)).frame(width: 3)
+                    }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(suggestion.evidence.enumerated()), id: \.offset) { _, line in
                     let (path, note) = Self.evidence(line)
@@ -2415,6 +2513,7 @@ struct CardView: View {
                 utterances
             }
             content
+            if !card.busy {   // as on an answer card, the buttons come once it is written
             HStack(spacing: 6) {
                 Spacer()
                 Button {
@@ -2452,7 +2551,7 @@ struct CardView: View {
                 .buttonStyle(SquareIconButtonStyle())
                 .help("Ask a question or what to look into")
                 .accessibilityLabel("Ask")
-                .disabled(card.busy)
+            }
             }
             if card.asking { QuestionField(card: card) }
         }
