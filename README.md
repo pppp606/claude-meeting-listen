@@ -188,20 +188,44 @@ given every chosen repository alike with `--add-dir`, so no repository comes fir
 (`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`). Each answer is a card, newest first, with
 **Copy** (the answer as Markdown) and **Ask** (the speech bubble: type a question about the answer, or something else to
 look into, and the same claude answers it under the card; Return sends, Option-Return starts a new line).
-Batches it decides are not worth an answer disappear.
+A card appears once claude starts looking into a batch, so batches it decides are not worth an answer never show up.
 Between the answers, **Summary** rows sum up what was just said in at most two points. They are made on this Mac with
 Apple Intelligence's on-device model, so the meeting does not leave it: every utterance (read from `current.log`, not
 only the batches triage lets through) is collected until 250 characters, or for 60 seconds once there are about 80, as
 in [mimitoki](https://github.com/pppp606/mimitoki). A request can take several seconds, which is fine for summaries.
 Without Apple Intelligence a notice says so and the answers still appear; `--no-summary` turns them off.
 
+Unless started with `--no-suggest`, the window also points out what
+the meeting should settle while everyone is there, so that building it afterwards does not run into a contradiction nobody
+raised. It is meant for that alone, not for minutes or running the meeting.
+- Triage (`follow.sh --suggest`) may also answer CHECK for a batch that asks nothing but states a decision, a plan for what
+  to build, or a claim about how the software works ("退会後も購入履歴は見られるようにします", "通知は全部非同期で送っています").
+  When in doubt between CHECK and NO it says NO. Such a batch is delivered after a line `@check`.
+- A second claude, the reviewer (`--suggest-model`, default sonnet), checks those lines against the repositories and the
+  services under **Also search**, given the conversation of the last five minutes. It suggests a question only for a
+  **conflict** with the current implementation, a spec or an earlier decision, a **premise** that is not how the code or the
+  documents say it is, or an **impact** on an existing feature nobody mentioned, only when the answer changes what to build,
+  and only with evidence it read. It leaves out general best practice ("Is security considered?"), what the implementer can
+  decide, what the meeting already answered or corrected, and anything it suggested before; usually it suggests nothing.
+- It runs beside the claude that answers questions, so answers do not wait for it. Lines that arrive while it works are
+  checked together next. It is cleared after every reply (each reply is in `review.log`), and told the questions suggested
+  so far with their state, so that it does not repeat them. A suggestion appears even if the meeting has moved on.
+- A suggestion is an orange card: the kind, what is assumed and what the code says, the question to read out, and the
+  evidence (`repository/path:line` or a page). Mark it **Settled** (check mark) or **Not needed** (thumbs down) to dim it;
+  copy the question, or ask about it under the card as with an answer.
+- In a `--replay` file, a batch whose first line is `@check` goes to the reviewer.
+
 The meeting's summaries and answers, with the questions asked about them, are saved as JSON while the window is open, in
 `~/.local/share/meeting-listen/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in); the share
 button in the header saves a copy elsewhere. Each entry is `{"type": "summary", "time", "points"}` or
 `{"type": "answer", "time", "utterances": [{"speaker", "text", "line"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
-(and `"error"` if it failed), oldest first, under `startedAt`, `repositories`, `services` and `model`. Clicking the status at the left of the header ("Listening")
+(and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` with the
+same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
+`startedAt`, `repositories`, `services`, `model` and `suggestQuestions`. Clicking the status at the left of the header ("Listening")
 stops listening (and the transcriber, if the window started it) and keeps the answers; clicking it again listens again with
-the same claude. Hovering it says which. Quitting the window stops the
+the same claude. Hovering it says which. **New Meeting** (the pencil in the header, or ⌘N) stops listening, saves the meeting, clears the
+cards, the claude conversations and the token count, and goes back to choosing repositories and services for the next
+meeting, which is saved to a file of its own. Quitting the window stops the
 transcriber if the window started it.
 
 - The investigating claude may only read: `Read`, `Grep`, `Glob`, `ls`, and git through `repo-git.sh`, which runs read-only
@@ -209,7 +233,15 @@ transcriber if the window started it.
   It may also search the services you check under **Also search** (see below).
 - Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--service <name>` (an MCP server
   to search, as `claude mcp list` names it; repeat for several), `--model <model>`, `--language <language>` (of the answers, default Japanese), `--locale <locale>` (for the transcriber),
-  and `--interval`, `--trigger`, `--triage-model`, `--no-triage` for `follow.sh`.
+  `--no-suggest`, `--suggest-model <model>`, and `--interval`, `--trigger`, `--triage-model`, `--no-triage` for `follow.sh`.
+- The header shows the tokens this meeting has used (answers, suggestions and triage together, as Claude Code reports them
+  after every reply; `follow.sh` appends triage's to `triage.usage`; the JSON has them by role under `usage`). Hovering it
+  shows what is left of your Claude plan's 5-hour and weekly limits and when they reset, from the `rate_limit_event`
+  that claude prints with every request (so it appears after the first answer).
+- Most of what a claude reads with every request is the tool definitions of MCP servers: a few claude.ai connectors come
+  to well over 100,000 tokens. So the panel's claude processes are started only with the servers checked under **Also
+  search** (`deniedMcpServers` for the rest), or with none (`--strict-mcp-config`) when none is checked. In a test
+  meeting this took the total from about 850,000 tokens to 46,000; checking Notion adds about 80,000 a request.
 - Setup problems are shown above the answers, with what to do: no Microphone or System Audio Recording permission (with a button
   that opens the right pane of System Settings), the speech model being downloaded (with its progress), an unsupported language,
   the scripts not installed, or claude not found or not signed in.
