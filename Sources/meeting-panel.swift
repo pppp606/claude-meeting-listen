@@ -2796,14 +2796,15 @@ struct RepoPicker: View {
                                 .allowsHitTesting(false)
                         }
                     }
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Button("Prepare") { store.prepare() }
-                        .disabled(store.repos.isEmpty || store.topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                  || store.prep?.state == .running)
+                VStack(alignment: .trailing, spacing: 8) {
                     Text("Claude reads the last meetings on it, the spec, tickets and recent work before you start. It takes a minute or two; you can start listening meanwhile.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Prepare") { store.prepare() }
+                        .disabled(store.repos.isEmpty || store.topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || store.prep?.state == .running)
                 }
                 if let prep = store.prep { PrepStatusView(prep: prep) }
             }
