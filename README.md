@@ -61,10 +61,13 @@ Transcripts stay in `~/.local/share/meeting-listen/transcripts/`.
 The two skills are examples. They share one transcript stream, so only one can run at a time.
 
 After a meeting shown in meeting-panel (below), `/meeting-recap` reads the JSON it saved (a file you name, a
-`meeting-*.json` in the repository, or the newest in `~/.local/share/meeting-listen/panel-sessions/`) and picks up the
+saved meeting in this repository from `~/.local/share/meeting-listen/panel-sessions/`, by its topic or the newest) and picks up the
 work from the full transcripts it points to (or from its entries alone, if those are not on this Mac): tasks with the words they are based on and the code involved, questions still open, and what was settled. It checks
 them against the repository (do the evidence lines still say that, was it done since), then does what you choose: start on
-one, write the list to a Markdown file, or draft issues and create only the ones you approve.
+one, write the list to a Markdown file, or draft issues and create only the ones you approve. What it then does (an item
+done, research that settles an open question, a decision you tell it) it records in the same JSON under `afterMeeting`
+(`{"at", "kind": "task" | "research" | "decision", "about", "summary", "evidence"}`, written by
+`skills/meeting-recap/after-meeting.py`), and the next meeting's preparation in meeting-panel reads it.
 
 ## How the transcript reaches Claude Code in real time
 
@@ -228,13 +231,27 @@ raised. It is meant for that alone, not for minutes or running the meeting.
   copy the question, or ask about it under the card as with an answer.
 - In a `--replay` file, a batch whose first line is `@check` goes to the reviewer.
 
+**Preparing for the meeting.** Under **About this meeting**, say what the meeting is about (optional; "the weekly on the
+CSV export we are building") and click **Prepare** before it starts. The claude that answers questions then:
+1. goes through the meetings saved before in the same repositories and picks the ones about the same subject, by their
+   topic and content (not by you choosing one), and reads what was decided and which suggested questions are still open;
+2. looks into the subject: the spec or PRD and tickets in the services under **Also search**, and what has been built
+   (the git history since that meeting), checking whether each of those open questions has been settled since.
+It keeps what it read for the meeting's answers, and the reviewer is given its notes with every check. The window shows
+it in one line ("Prepared · Last meeting: Dec 3 · 2 of 3 open questions settled since · 4 sources read"; click it for
+what settled them and what was read), and each question still open becomes an orange card, "Still open from last time".
+It takes a minute or two; you can start listening meanwhile (what is heard waits for it). Without Prepare, what you typed
+is still given to both claudes. `--topic <text>` with `--repo` prepares before listening.
+
 The meeting's summaries and answers, with the questions asked about them, are saved as JSON while the window is open, in
-`~/.local/share/meeting-listen/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in); the share
-button in the header saves a copy elsewhere (it opens in the first repository looked into). Each entry is `{"type": "summary", "time", "points"}` or
+`~/.local/share/meeting-listen/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in). Each entry is `{"type": "summary", "time", "points"}` or
 `{"type": "answer", "time", "utterances": [{"speaker", "text", "line"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
-(and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` with the
+(and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` (`kind`
+`carried` for a question still open from an earlier meeting) with the
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
-`startedAt`, `repositories`, `services`, `model`, `suggestQuestions` and `transcripts`: the paths of the transcriber's
+`startedAt`, `topic` (what the meeting is about, as typed before it), `prepared` (the preparation's `previous` meetings,
+what it `read`, the open questions `resolved` since and its `notes`), `repositories`, `services`, `model`,
+`suggestQuestions`, `afterMeeting` (work recorded by `/meeting-recap`, kept when the window rewrites the file) and `transcripts`: the paths of the transcriber's
 full transcripts (`transcripts/<started>.jsonl`) the meeting was heard in, on this Mac. Stopping and listening again can
 add one; a transcriber started outside the window may hold other meetings too, so read only from `startedAt` to `savedAt`. Clicking the status at the left of the header ("Listening")
 stops listening (and the transcriber, if the window started it) and keeps the answers. Hovering the stopped status offers
@@ -246,7 +263,7 @@ transcriber if the window started it.
 - The investigating claude may only read: `Read`, `Grep`, `Glob`, `ls`, and git through `repo-git.sh`, which runs read-only
   subcommands (`log`, `show`, `blame`, `grep`, `diff`, …) in the chosen repositories only. Anything else is refused without asking.
   It may also search the services you check under **Also search** (see below).
-- Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--service <name>` (an MCP server
+- Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--topic <text>` (what the meeting is about; prepares for it first), `--service <name>` (an MCP server
   to search, as `claude mcp list` names it; repeat for several), `--model <model>`, `--language <language>` (of the answers, default Japanese), `--locale <locale>` (for the transcriber),
   `--no-suggest`, `--suggest-model <model>`, and `--interval`, `--trigger`, `--triage-model`, `--no-triage` for `follow.sh`.
 - The header shows the tokens this meeting has used (answers, suggestions and triage together, as Claude Code reports them

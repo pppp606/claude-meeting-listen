@@ -13,10 +13,10 @@ what the user chooses. It reads; it changes nothing until the user says what to 
 
 Take the first of these that applies:
 
-1. A file the user named (`/meeting-recap meeting-20261210-1030.json`), or "the last meeting", "yesterday's meeting".
-2. `meeting-*.json` files in the current repository (the panel's share button saves there by default):
-   `ls -t meeting-*.json 2>/dev/null`.
-3. The panel's own copies, one per meeting: `ls -t ~/.local/share/meeting-listen/panel-sessions/*.json`.
+1. A file the user named (`/meeting-recap 20261210-103000.json`), or "the last meeting", "yesterday's meeting".
+2. The meetings the panel saved, one file per meeting: `ls -t ~/.local/share/meeting-listen/panel-sessions/*.json`
+   (or under `$MEETING_LISTEN_DIR/panel-sessions` when that is set). Prefer the ones whose `repositories` include the
+   current repository, and whose `topic` (what the user said the meeting was about) matches what the user asks for.
 
 If more than one could be meant, list the most recent few with when each started, its repositories and how many entries
 it has (`python3 -c` or `jq`, without printing whole files), and ask which. When the user named none and the newest one is
@@ -26,7 +26,11 @@ from today, take it and say which one you took.
 
 ```
 {
-  "startedAt", "savedAt", "repositories": [paths], "services": [MCP servers searched], "model",
+  "startedAt", "savedAt", "topic": what the user said it was about (may be ""),
+  "repositories": [paths], "services": [MCP servers searched], "model",
+  "prepared": what was looked into before it (null if not): "previous" meetings it went by, what it "read",
+              questions from those meetings "resolved" since, and "notes",
+  "afterMeeting": [work recorded after it, by this skill: see 5],
   "transcripts": [paths of the full transcripts, on the Mac that saved it],
   "entries": [ … oldest first … ],
   "usage": { … tokens, ignore … }
@@ -41,7 +45,7 @@ Each entry has a `type`:
   lines it answered (`speaker` is `me`, the user, or `others`), `answer` the finding with `repository/path:line`
   evidence, `followUps` questions the user typed afterwards with their answers, `error` if it failed.
 - `suggestion`: a question Claude suggested the meeting settle, because what was said conflicts with the code or the
-  documents. `kind` (`conflict`, `premise`, `impact`), `issue`, `question`, `evidence`, and `status`: `resolved` (the user
+  documents. `kind` (`conflict`, `premise`, `impact`, or `carried`: still open from an earlier meeting), `issue`, `question`, `evidence`, and `status`: `resolved` (the user
   marked it settled in the meeting), `dismissed` (the user said it is not needed: leave it out), or `open` (nobody marked it).
 
 The entries hold only the lines that led to an answer or a suggestion. **The full transcript is in the files under
@@ -93,7 +97,8 @@ that was not said. Keep it short: a meeting usually yields a handful of items, n
 
 Before listing the work, check it against the repository you are in (when it is one of `repositories`, or the user says so):
 - Evidence paths: do they still exist, and do the lines still say that? (`Read` around the line, `git log -L` if moved.)
-- Done since: `git log --since=<startedAt> --oneline` and a search for the feature's names. Mark an item "maybe done
+- Done since: `afterMeeting` first (what was already recorded as done or decided), then
+  `git log --since=<startedAt> --oneline` and a search for the feature's names. Mark an item "maybe done
   (commit abc123)" rather than dropping it.
 If you are in another repository, say that you did not check, and where the evidence points.
 
@@ -103,6 +108,22 @@ End by asking what to do with it, for example:
 - start on one of the items here (then work as you normally would, with the item as the task);
 - write the list to a Markdown file (ask where; default `meeting-notes/<date>.md` in the repository);
 - draft issues: show the drafts, and create them with `gh issue create` only for the ones the user approves.
+
+## 5. Record what was done
+
+When you finish work that came out of the meeting in this session (an item done, research that answers an open question,
+or a decision the user tells you), record it in the meeting's file, one entry each, so that the next meeting on the
+subject starts from it (the panel's preparation reads `afterMeeting`):
+
+```sh
+python3 ~/.claude/skills/meeting-recap/after-meeting.py <meeting.json> --kind task|research|decision \
+  --about "<the item, question or answer from the meeting>" --summary "<what was done or found, in a sentence or two>" \
+  --evidence "<repository/path:line, commit, PR or URL>" [--evidence …]
+```
+
+Use the script, never edit the file yourself: the panel may be rewriting it, and the script keeps the rest as it is.
+Record only what was actually done, found or decided in this session (not plans), in the user's language, and tell the
+user what you recorded. Writing the Markdown list or drafting issues is not recorded; creating an issue is (`task`, with its URL).
 
 ## Rules
 

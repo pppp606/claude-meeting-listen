@@ -14,6 +14,7 @@ cp skills/meeting-listen/SKILL.md "$SKILLS_DIR/meeting-listen/SKILL.md"
 cp skills/meeting-listen/bin/*.sh build/meeting-listen build/meeting-panel "$SKILLS_DIR/meeting-listen/bin/"
 chmod +x "$SKILLS_DIR/meeting-listen/bin/"*
 cp skills/meeting-issues/SKILL.md "$SKILLS_DIR/meeting-issues/SKILL.md"
-cp skills/meeting-recap/SKILL.md "$SKILLS_DIR/meeting-recap/SKILL.md"
+cp skills/meeting-recap/SKILL.md skills/meeting-recap/after-meeting.py "$SKILLS_DIR/meeting-recap/"
+chmod +x "$SKILLS_DIR/meeting-recap/after-meeting.py"
 if [ "${STATUSLINE:-yes}" != no ]; then python3 scripts/statusline-settings.py add || true; fi
 echo "Installed into $SKILLS_DIR"

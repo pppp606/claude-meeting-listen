@@ -53,6 +53,7 @@ struct Options {
     var summaries = true
     var suggestions = true
     var suggestModel = "sonnet"
+    var topic = ""
     var bin = ProcessInfo.processInfo.environment["MEETING_LISTEN_BIN"]
         ?? (NSHomeDirectory() + "/.claude/skills/meeting-listen/bin")
 
@@ -78,6 +79,7 @@ struct Options {
             case "--no-summary": options.summaries = false
             case "--no-suggest": options.suggestions = false
             case "--suggest-model": options.suggestModel = value(argument)
+            case "--topic": options.topic = value(argument)
             case "--interval", "--trigger", "--triage-model": options.followArgs += [argument, value(argument)]
             case "--no-triage": options.followArgs.append(argument)
             default: fail("unknown argument: \(argument)")
@@ -402,7 +404,13 @@ final class Investigator {
     static let mcpConfig = panelDirectory + "/mcp-config.json"
     static let readOnlyTools = ["Read", "Grep", "Glob", "Bash(ls:*)", "Bash(\(repoGit):*)"]
 
-    static func systemPrompt(_ repos: [String], _ servers: [MCPServer]) -> String {
+    /// What the user said the meeting is about, if anything.
+    static func topicLine(_ topic: String) -> String {
+        let topic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        return topic.isEmpty ? "" : "The user says this meeting is about: \(topic)\n"
+    }
+
+    static func systemPrompt(_ repos: [String], _ servers: [MCPServer], topic: String = "") -> String {
         let list = repos.map { "- \($0)" }.joined(separator: "\n")
         let names = servers.map(\.displayName).joined(separator: ", ")
         let sources = servers.isEmpty ? "these repositories (code, documentation, git history)"
@@ -427,7 +435,7 @@ final class Investigator {
         `[others …]` lines are the other participants, `[me …]` lines are the user. A cheaper model has already picked
         these batches as likely to hold a question that the sources below can answer.
         The first lines of a batch may be earlier conversation, given as context: the question is usually near the end.
-
+        \(Investigator.topicLine(topic))
         Repositories you may read (each is an additional working directory; your own working directory is empty):
         \(list)
         Search and read them with absolute paths. For git history, run only
@@ -453,7 +461,7 @@ final class Investigator {
     }
 
     /// For the reviewer, which looks for questions the meeting should settle.
-    static func reviewPrompt(_ repos: [String], _ servers: [MCPServer]) -> String {
+    static func reviewPrompt(_ repos: [String], _ servers: [MCPServer], topic: String = "") -> String {
         let list = repos.map { "- \($0)" }.joined(separator: "\n")
         let services = servers.isEmpty ? "" : """
 
@@ -469,6 +477,7 @@ final class Investigator {
         Lines from the transcript arrive with the conversation of the last few minutes: `[others …]` lines are the other
         participants, `[me …]` lines are the user. A cheaper model picked them because they state a decision, a plan, or a
         claim about how the software works.
+        \(Investigator.topicLine(topic))
 
         Repositories you may read (each is an additional working directory; your own working directory is empty):
         \(list)
@@ -511,7 +520,8 @@ final class Investigator {
 
     /// `others`: the MCP servers Claude Code knows that were not chosen. Their tool definitions would otherwise be sent with
     /// every request (well over 100,000 tokens with a few claude.ai connectors), so they are not started at all.
-    init?(repos: [String], servers: [MCPServer], others: [String] = [], model: String = options.model, prompt: String? = nil) {
+    init?(repos: [String], servers: [MCPServer], others: [String] = [], model: String = options.model, prompt: String? = nil,
+          topic: String = "") {
         guard let claude = findExecutable("claude"), !repos.isEmpty else { return nil }
         try? FileManager.default.createDirectory(atPath: panelDirectory, withIntermediateDirectories: true)
         process.executableURL = URL(fileURLWithPath: claude)
@@ -525,8 +535,12 @@ final class Investigator {
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
             "--tools", "Read,Grep,Glob,Bash",
             "--allowedTools", (Investigator.readOnlyTools + servers.flatMap(\.allowedTools)).joined(separator: ","),
-            "--append-system-prompt", prompt ?? Investigator.systemPrompt(repos, servers),
+            "--append-system-prompt", prompt ?? Investigator.systemPrompt(repos, servers, topic: topic),
         ] + repos.flatMap { ["--add-dir", $0] }
+        // The meetings saved before, which the preparation reads (Store.prepare).
+        if FileManager.default.fileExists(atPath: Store.sessionsDirectory) {
+            process.arguments! += ["--add-dir", Store.sessionsDirectory]
+        }
         let definitions = servers.reduce(into: [String: Any]()) { result, server in result[server.name] = server.definition }
         if !definitions.isEmpty,
            let data = try? JSONSerialization.data(withJSONObject: ["mcpServers": definitions], options: [.sortedKeys]) {
@@ -682,7 +696,7 @@ struct Usage {
 
 /// A question the reviewer suggests asking in the meeting, with what it found.
 struct Suggestion {
-    enum Kind: String { case conflict, premise, impact }
+    enum Kind: String { case conflict, premise, impact, carried }
     enum Status: String { case open, resolved, dismissed }
 
     let kind: Kind
@@ -695,6 +709,7 @@ struct Suggestion {
         case .conflict: return "Conflicts with what exists"
         case .premise: return "Not how it works now"
         case .impact: return "Also affects"
+        case .carried: return "Still open from last time"
         }
     }
 
@@ -771,6 +786,9 @@ final class Card: ObservableObject, Identifiable {
     @Published var copied = false
     @Published var asking = false    // the question field under the card is open
     @Published var draft = ""
+    /// The preparation before the meeting (Store.prepare): it goes through the investigating claude like an answer,
+    /// but is shown as Store.prep, never as a card.
+    var isPrep = false
 
     init(lines: [String], time: Date = Date()) {
         self.lines = lines
@@ -875,6 +893,10 @@ final class Store: ObservableObject {
     }
     /// The reviewer is checking what the meeting decided; shown above the cards.
     @Published var reviewing = false
+    /// What the user says the meeting is about (optional), and what was prepared with it.
+    @Published var topic = options.topic
+    @Published var prep: Prep?
+    @Published var prepExpanded = false
     /// The tool the reviewer is using right now ("Searching Notion: …"), shown on the line that says it is checking.
     @Published var reviewActivity = ""
     /// The servers Claude Code lists that were not chosen; claude is started without them.
@@ -906,7 +928,7 @@ final class Store: ObservableObject {
     private var transcriberStoppedAt: Date?
     /// When this meeting's window started listening; names the file it is saved to.
     private var sessionStarted = Date()
-    static let sessionsDirectory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
+    nonisolated static let sessionsDirectory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
         ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/panel-sessions"
     // Summaries: what was said since the last one, read from current.log (or the replay), and where reading got to.
     private var summaryText = ""
@@ -969,6 +991,7 @@ final class Store: ObservableObject {
             repos = options.repos
             services = options.services
             if !services.isEmpty { loadServers() }   // to start claude without the others (see Investigator)
+            if !topic.isEmpty { prepare() }   // --topic: prepare first; the meeting's batches wait for it
             return begin()
         }
         loadServers()
@@ -990,7 +1013,19 @@ final class Store: ObservableObject {
         while list.count > 8, let drop = list.firstIndex(where: { !repos.contains($0) }) { list.remove(at: drop) }
         recent = list
         UserDefaults.standard.set(recent, forKey: "recentRepos")
-        // Before `claude mcp list` has answered, trust the remembered choice; a server that turns out to be missing has no tools.
+        chooseServers()
+        if options.repos.isEmpty { UserDefaults.standard.set(chosenServers.map(\.name), forKey: "services") }
+        // Prepared with other repositories or services than these: that claude cannot answer with these ones.
+        if let prep, prep.repos != repos || prep.services != chosenServers.map(\.name) {
+            dropPreparation()
+        }
+        if let file = options.replay { return startReplay(file) }
+        startListening()
+    }
+
+    /// The chosen services as servers. Before `claude mcp list` has answered, trust the remembered choice; a server that
+    /// turns out to be missing has no tools.
+    private func chooseServers() {
         let known = servers
         chosenServers = services.compactMap { name in
             if let server = known?.first(where: { $0.name == name }) { return server }
@@ -998,9 +1033,124 @@ final class Store: ObservableObject {
             // Once every list is in, a server none of them shows is gone, or belongs to a repository not chosen.
             return found.directory != nil || known == nil || !checkingRepos.isEmpty ? found : nil
         }.filter { $0.status == .connected }
-        if options.repos.isEmpty { UserDefaults.standard.set(chosenServers.map(\.name), forKey: "services") }
-        if let file = options.replay { return startReplay(file) }
-        startListening()
+    }
+
+    // MARK: Preparation
+
+    /// Before the meeting: the investigating claude finds the earlier meetings about the same subject, then looks into it
+    /// (specs, tickets, what has been built) and checks whether their open questions have been settled since. It keeps
+    /// what it read for the meeting's answers; the reviewer gets its notes.
+    func prepare() {
+        let topic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !repos.isEmpty, !topic.isEmpty, prep?.state != .running else { return }
+        dropPreparation()
+        chooseServers()
+        prep = Prep(repos: repos, services: chosenServers.map(\.name), topic: topic)
+        let card = Card(lines: [])
+        card.isPrep = true
+        enqueue(card, deeper: true, text: preparationRequest(topic))
+    }
+
+    /// Forgets a preparation, with the claude that made it.
+    private func dropPreparation() {
+        guard prep != nil else { return }
+        prep = nil
+        cards.removeAll { $0.suggestion?.kind == .carried }
+        investigator?.stop()
+        investigator = nil
+        queue = []
+    }
+
+    private func preparationRequest(_ topic: String) -> String {
+        """
+        Before the meeting starts, prepare for it. The user says it is about:
+        \(topic)
+
+        1. Earlier meetings first. These were saved by this window, in the same repositories, newest first. Each is a JSON
+           file you can Read: "topic" is what the user said it was about; "entries" hold summaries, answers, and suggested
+           questions with their "status" (open, resolved or dismissed); "afterMeeting", if present, records work done after it.
+        \(pastMeetingsIndex())
+           Pick the ones about the same subject as this meeting, by their topic and content: usually the latest one or two,
+           none if none is. Read them: what was decided, and which suggested questions are still open.
+        2. Then look into the subject: the spec or PRD, tickets and their status, and what has been built (the git history,
+           especially since the last of those meetings). For each question still open from an earlier meeting, check
+           whether it has been settled since: implemented, written into a spec, a ticket closed, or recorded in "afterMeeting".
+        Read what helps answer questions and check claims during this meeting; you will remember it then. Keep it brief.
+
+        Reply in exactly this form, with no other text and no markdown, leaving out lines you have nothing for:
+        PREVIOUS: <the file name of an earlier meeting you went by>
+        READ: <a source you read: `repository/path`, `repository: N commits since <date>`, or the service's name, the page's title and its URL>
+        RESOLVED: <the open question> | <how it was settled, in a few words> | <evidence>
+        OPEN: <the question still open, as it would be read out to the participants> | <what is still undecided, in one sentence> | <evidence>
+        NOTES: <one line of background for checking what is said in this meeting: what was decided, what the spec says, what is built>
+        One line for each: PREVIOUS for each meeting, READ up to six, NOTES up to ten. Write the questions, the ways they
+        were settled, what is undecided and the notes in \(options.language).
+        """
+    }
+
+    /// The saved meetings in any of the chosen repositories, newest first, each in a line: what the preparation picks from.
+    private func pastMeetingsIndex() -> String {
+        let directory = Store.sessionsDirectory
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+            .filter { $0.hasSuffix(".json") }.sorted(by: >)
+        let current = (sessionFile as NSString).lastPathComponent
+        func clip(_ text: String, _ length: Int) -> String { text.count > length ? text.prefix(length) + "…" : text }
+        var lines: [String] = []
+        for name in names where name != current {
+            guard lines.count < 30,
+                  let data = FileManager.default.contents(atPath: directory + "/" + name),
+                  let meeting = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let theirs = meeting["repositories"] as? [String], !Set(theirs).isDisjoint(with: repos) else { continue }
+            let entries = meeting["entries"] as? [[String: Any]] ?? []
+            var parts = ["- \(directory)/\(name) (\(Prep.label(name)))"]
+            if let topic = meeting["topic"] as? String, !topic.isEmpty { parts.append("topic: " + topic) }
+            let points = entries.compactMap { $0["points"] as? [String] }.flatMap { $0 }.prefix(3)
+            if !points.isEmpty { parts.append("said: " + clip(points.joined(separator: " / "), 240)) }
+            let open = entries.filter { $0["type"] as? String == "suggestion" && $0["status"] as? String == "open" }
+                .compactMap { $0["question"] as? String }
+            if !open.isEmpty { parts.append("open questions: " + clip(open.joined(separator: " / "), 240)) }
+            if let after = meeting["afterMeeting"] as? [Any], !after.isEmpty { parts.append("\(after.count) notes after it") }
+            lines.append(parts.joined(separator: "; "))
+        }
+        return lines.isEmpty ? "   (none)" : lines.map { "   " + $0 }.joined(separator: "\n")
+    }
+
+    /// The preparation's reply: the line above the cards, and a card for each question still open.
+    private func finishPreparation(_ text: String, seconds: Double) {
+        guard var prep else { return }
+        prep.state = .done
+        prep.activity = ""
+        prep.seconds = seconds
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces).uppercased()
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+            let fields = value.components(separatedBy: " | ").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "` ")) }
+            switch key {
+            case "PREVIOUS":
+                let file = (value as NSString).lastPathComponent
+                if !file.isEmpty, !prep.previous.contains(where: { $0.file == file }) { prep.previous.append((file, Prep.label(file))) }
+            case "READ":
+                if !value.isEmpty { prep.read.append(value) }
+            case "RESOLVED":
+                if fields.count >= 2 { prep.resolved.append((fields[0], fields[1], fields.count > 2 ? fields[2...].joined(separator: " | ") : "")) }
+            case "OPEN":
+                guard !fields[0].isEmpty else { continue }
+                let evidence = fields.count > 2 ? fields[2...].joined(separator: " | ").components(separatedBy: " ; ") : []
+                let suggestion = Suggestion(kind: .carried, issue: fields.count > 1 ? fields[1] : "", question: fields[0],
+                                            evidence: evidence.filter { !$0.isEmpty })
+                cards.append(Card(suggestion: suggestion, lines: [], seconds: 0))
+                prep.open += 1
+            case "NOTES":
+                if !value.isEmpty { prep.notes.append(value) }
+            default:
+                break
+            }
+        }
+        self.prep = prep
+        if !choosing { saveSession() }
     }
 
     func loadServers() {
@@ -1227,6 +1377,8 @@ final class Store: ObservableObject {
         summaryText = ""
         summarySince = nil
         cards = []
+        prep = nil
+        topic = ""
         usage = [:]
         notices = []
         try? FileManager.default.removeItem(atPath: Investigator.mcpConfig)
@@ -1285,7 +1437,7 @@ final class Store: ObservableObject {
         guard !checkLines.isEmpty else { return }
         if reviewer == nil {
             guard let started = Investigator(repos: repos, servers: chosenServers, others: unchosenServers, model: options.suggestModel,
-                                             prompt: Investigator.reviewPrompt(repos, chosenServers)) else { checkLines = []; return }
+                                             prompt: Investigator.reviewPrompt(repos, chosenServers, topic: topic)) else { checkLines = []; return }
             started.onEvent = { [weak self, weak started] event in
                 guard let self, started === self.reviewer else { return }
                 self.handleReview(event)
@@ -1302,8 +1454,9 @@ final class Store: ObservableObject {
         }
         let cutoff = Date().addingTimeInterval(-300)
         let recent = recentLines.filter { $0.time >= cutoff }.map(\.line).filter { !reviewedLines.contains($0) }
+        let background = prep?.notes ?? []
         reviewer?.send("""
-            Questions suggested so far in this meeting (never suggest the same point again, even reworded):
+            \(background.isEmpty ? "" : "What was found out before the meeting (from earlier meetings, specs, tickets and the code):\n" + background.map { "- " + $0 }.joined(separator: "\n") + "\n\n")Questions suggested so far in this meeting (never suggest the same point again, even reworded):
             \(earlier.isEmpty ? "(none)" : earlier.joined(separator: "\n"))
 
             Earlier conversation of the last five minutes, oldest first:
@@ -1600,6 +1753,13 @@ final class Store: ObservableObject {
         }
         let session: [String: Any] = [
             "startedAt": iso.string(from: sessionStarted),
+            "topic": topic.trimmingCharacters(in: .whitespacesAndNewlines),
+            "prepared": prep.map { prep -> [String: Any] in [
+                "previous": prep.previous.map(\.file),
+                "read": prep.read,
+                "resolved": prep.resolved.map { ["question": $0.question, "how": $0.how, "evidence": $0.evidence] },
+                "notes": prep.notes,
+            ] } ?? NSNull(),
             "savedAt": iso.string(from: Date()),
             "repositories": repos,
             "services": chosenServers.map(\.name),
@@ -1621,24 +1781,22 @@ final class Store: ObservableObject {
 
     /// Kept up to date while the window is open, so the meeting can be looked at afterwards.
     func saveSession() {
-        guard !options.sample, !cards.isEmpty, let data = sessionJSON() else { return }
+        guard !options.sample, !cards.isEmpty || prep?.state == .done, var data = sessionJSON() else { return }
         try? FileManager.default.createDirectory(atPath: Store.sessionsDirectory, withIntermediateDirectories: true)
-        try? data.write(to: URL(fileURLWithPath: sessionFile), options: .atomic)
-    }
-
-    /// Saves a copy where the user chooses.
-    func exportSession() {
-        guard let data = sessionJSON() else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "meeting-" + (sessionFile as NSString).lastPathComponent
-        // Opens in the (first) repository looked into, where the meeting's notes most likely belong.
-        if let repo = repos.first { panel.directoryURL = URL(fileURLWithPath: repo, isDirectory: true) }
-        panel.message = "Summaries and answers from this meeting, with the questions asked about them"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try data.write(to: url, options: .atomic) } catch {
-            show(Notice(id: "export", kind: .error, title: "Could not save the file", message: error.localizedDescription))
+        // /meeting-recap records work done after the meeting in the same file (after-meeting.py, under its lock): keep it.
+        let lock = open(sessionFile + ".lock", O_CREAT | O_RDWR, 0o644)
+        if lock >= 0 { flock(lock, LOCK_EX) }
+        defer {
+            if lock >= 0 { flock(lock, LOCK_UN); close(lock); unlink(sessionFile + ".lock") }
         }
+        if let saved = FileManager.default.contents(atPath: sessionFile),
+           let old = (try? JSONSerialization.jsonObject(with: saved)) as? [String: Any],
+           let after = old["afterMeeting"],
+           var new = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            new["afterMeeting"] = after
+            if let merged = try? JSONSerialization.data(withJSONObject: new, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) { data = merged }
+        }
+        try? data.write(to: URL(fileURLWithPath: sessionFile), options: .atomic)
     }
 
     func show(_ notice: Notice) {
@@ -1700,7 +1858,7 @@ final class Store: ObservableObject {
 
     private func enqueue(_ card: Card, deeper: Bool, text: String) {
         if investigator == nil {
-            guard let started = Investigator(repos: repos, servers: chosenServers, others: unchosenServers) else {
+            guard let started = Investigator(repos: repos, servers: chosenServers, others: unchosenServers, topic: topic) else {
                 card.state = .failed
                 card.error = "Cannot start claude"
                 show(Notice(id: "claude", kind: .error, title: "Claude Code was not found",
@@ -1720,6 +1878,7 @@ final class Store: ObservableObject {
     }
 
     private func display(_ card: Card) {
+        guard !card.isPrep else { return }
         if !cards.contains(where: { $0 === card }) { cards.insert(card, at: 0) }
     }
 
@@ -1732,7 +1891,12 @@ final class Store: ObservableObject {
     private func investigatorExited(_ which: Investigator?) {
         guard which === investigator else { return }
         investigator = nil
-        for item in queue {
+        if prep?.state == .running {
+            prep?.state = .failed
+            prep?.error = "claude exited"
+            prep?.activity = ""
+        }
+        for item in queue where !item.card.isPrep {
             display(item.card)
             item.card.state = .failed
             item.card.error = "claude exited"
@@ -1752,7 +1916,7 @@ final class Store: ObservableObject {
                   inner["type"] as? String == "content_block_delta",
                   let delta = inner["delta"] as? [String: Any],
                   delta["type"] as? String == "text_delta",
-                  let text = delta["text"] as? String else { return }
+                  let text = delta["text"] as? String, !head.isPrep else { return }
             head.state = .running
             head.live += text
             let written = head.live.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1761,13 +1925,27 @@ final class Store: ObservableObject {
             guard let message = event["message"] as? [String: Any],
                   let content = message["content"] as? [[String: Any]] else { return }
             for block in content where block["type"] as? String == "tool_use" {
-                head.activity = describe(tool: block["name"] as? String ?? "", input: block["input"] as? [String: Any] ?? [:])
+                let doing = describe(tool: block["name"] as? String ?? "", input: block["input"] as? [String: Any] ?? [:])
+                if head.isPrep { prep?.activity = doing; continue }
+                head.activity = doing
                 display(head)
                 head.live = ""   // what was written before a tool call is narration, not the answer
             }
         case "result":
             let (card, deeper, _) = queue.removeFirst()
             let text = (event["result"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if card.isPrep {
+                count(event, as: .answers)
+                if event["is_error"] as? Bool == true {
+                    prep?.state = .failed
+                    prep?.error = text.isEmpty ? "Failed" : text
+                    prep?.activity = ""
+                } else {
+                    finishPreparation(text, seconds: (event["duration_ms"] as? Double ?? 0) / 1000)
+                }
+                sendHead()
+                return
+            }
             card.live = ""
             card.activity = ""
             card.seconds += (event["duration_ms"] as? Double ?? 0) / 1000
@@ -1894,6 +2072,49 @@ final class Store: ObservableObject {
     }
 }
 
+// MARK: - Preparation
+
+/// What Claude found out before the meeting (Store.prepare): which earlier meetings it went by, what it read, and which
+/// of their open questions have been settled since. The questions still open become cards; the rest is one line.
+struct Prep {
+    enum State { case running, done, failed }
+    var state = State.running
+    var activity = ""
+    var error = ""
+    /// What it was prepared with: choosing other repositories or services afterwards drops it.
+    var repos: [String]
+    var services: [String]
+    var topic: String
+    var previous: [(file: String, label: String)] = []
+    var read: [String] = []
+    var resolved: [(question: String, how: String, evidence: String)] = []
+    var open = 0
+    /// Background for the reviewer, which starts afresh with every check.
+    var notes: [String] = []
+    var seconds = 0.0
+
+    /// "Dec 3" for 20261203-100000.json, as the panel names saved meetings.
+    static func label(_ file: String) -> String {
+        let name = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+        let parse = DateFormatter()
+        parse.dateFormat = "yyyyMMdd-HHmmss"
+        guard let date = parse.date(from: name) else { return name }
+        let format = DateFormatter()
+        format.setLocalizedDateFormatFromTemplate("MMMd")
+        return format.string(from: date)
+    }
+
+    /// The one line shown above the cards.
+    var line: String {
+        var parts: [String] = []
+        if !previous.isEmpty { parts.append("Last meeting: " + previous.map(\.label).joined(separator: ", ")) }
+        if !resolved.isEmpty { parts.append("\(resolved.count) of \(resolved.count + open) open questions settled since") }
+        else if open > 0 { parts.append("\(open) still open") }
+        if !read.isEmpty { parts.append("\(read.count) sources read") }
+        return parts.isEmpty ? "Prepared" : "Prepared · " + parts.joined(separator: " · ")
+    }
+}
+
 // MARK: - Views
 
 struct ContentView: View {
@@ -1910,6 +2131,11 @@ struct ContentView: View {
                     }
                 }
                 .padding([.horizontal, .top], 12)
+            }
+            if let prep = store.prep, !store.choosing {
+                PrepStatusView(prep: prep)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
             }
             if store.reviewing && !store.choosing {
                 HStack(spacing: 6) {
@@ -2045,17 +2271,6 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .help(store.usageHelp)
             }
-            if !store.choosing {
-                Button {
-                    store.exportSession()
-                } label: {
-                    Image(systemName: "square.and.arrow.up").foregroundStyle(Color.secondary)
-                }
-                .buttonStyle(.borderless)
-                .disabled(store.cards.isEmpty)
-                .help("Save as JSON (it is also saved automatically in \((Store.sessionsDirectory as NSString).abbreviatingWithTildeInPath))")
-                .accessibilityLabel("Save as JSON")
-            }
             Button {
                 store.keepOnTop.toggle()
             } label: {
@@ -2068,6 +2283,93 @@ struct ContentView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+}
+
+/// The preparation, in one line: what it is doing, or what it went by. Clicking the finished line shows the details.
+struct PrepStatusView: View {
+    @EnvironmentObject var store: Store
+    let prep: Prep
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch prep.state {
+            case .running:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text(prep.activity.isEmpty ? "Preparing…" : "Preparing · " + prep.activity)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            case .failed:
+                Label("Could not prepare: " + prep.error, systemImage: "exclamationmark.triangle")
+                    .lineLimit(2)
+            case .done:
+                Button {
+                    store.prepExpanded.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: store.prepExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .frame(width: 10)
+                        Text(prep.line).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("What Claude read before the meeting. Questions still open from last time are cards.")
+                if store.prepExpanded { details }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var details: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !prep.previous.isEmpty {
+                section("Earlier meetings") {
+                    ForEach(prep.previous, id: \.file) { Text($0.label + "  " + $0.file) }
+                }
+            }
+            if !prep.resolved.isEmpty {
+                section("Settled since") {
+                    ForEach(Array(prep.resolved.enumerated()), id: \.offset) { _, item in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.question).foregroundStyle(.primary)
+                            Text("→ " + item.how)
+                            if !item.evidence.isEmpty { source(item.evidence) }
+                        }
+                    }
+                }
+            }
+            if !prep.read.isEmpty {
+                section("Read") {
+                    ForEach(prep.read, id: \.self) { source($0) }
+                }
+            }
+        }
+        .padding(.leading, 16)
+        .textSelection(.enabled)
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).bold()
+            content()
+        }
+    }
+
+    /// A source, opened with a click when it has a URL.
+    @ViewBuilder private func source(_ text: String) -> some View {
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        let match = detector?.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+        if let url = match?.url, url.scheme?.hasPrefix("http") == true {
+            Link(text, destination: url).lineLimit(2)
+        } else {
+            Text(text).font(.caption.monospaced()).lineLimit(2)
+        }
     }
 }
 
@@ -2109,6 +2411,20 @@ struct RepoPicker: View {
                             .foregroundStyle(.secondary)
                     }
                     services.padding(.top, 8)
+                    Text("About this meeting").font(.headline).padding(.top, 8)
+                    TextField("Optional, e.g. The weekly on the CSV export we are building", text: $store.topic, axis: .vertical)
+                        .lineLimit(1...3)
+                        .textFieldStyle(.roundedBorder)
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Button("Prepare") { store.prepare() }
+                            .disabled(store.repos.isEmpty || store.topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                      || store.prep?.state == .running)
+                        Text("Claude reads the last meetings on it, the spec, tickets and recent work before you start. It takes a minute or two; you can start listening meanwhile.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let prep = store.prep { PrepStatusView(prep: prep) }
                 }
                 .padding(16)
             }
