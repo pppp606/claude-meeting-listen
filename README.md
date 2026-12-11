@@ -407,3 +407,7 @@ Points to keep in mind:
 - A Monitor lasts at most 30 minutes. The skills re-arm it when it expires and pick up the utterances that arrived in between.
 - Two recognizers run at the same time, one per source.
 - Languages other than Japanese have not been tested by the author.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
