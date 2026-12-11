@@ -13,7 +13,7 @@ The scripts are in `~/.claude/skills/meeting-listen/bin/`.
 ## Starting
 
 1. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash. It keeps running in the background and returns immediately.
-   The transcription language defaults to Japanese. For another language, pass a locale: `start.sh --locale en-US`.
+   The transcription language defaults to the Mac's language if it is Japanese, English otherwise. For another, pass a locale: `start.sh --locale ja-JP`.
    If the user does not want their microphone transcribed, pass `--no-mic`.
 2. Read `~/.claude/skills/meeting-listen/bin/follow.sh --default-interval 30 --default-trigger '<regex>'` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
    - Utterances are held back and delivered together once per interval, so you run once per batch and not once per utterance.

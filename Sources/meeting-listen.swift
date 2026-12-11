@@ -4,7 +4,7 @@
 // Audio is not saved by default. Only finalized utterances are appended to a file, with timestamps.
 // Usage: meeting-listen [--out <file>] [--locale <id>] [--seconds <n>] [--no-mic] [--no-echo-cancellation]
 //                       [--volatile] [--volatile-log] [--save-audio <file.caf>]
-// --locale: language to transcribe, as a locale identifier (default: ja-JP).
+// --locale: language to transcribe, as a locale identifier (default: ja-JP if the Mac's language is Japanese, en-US otherwise).
 // --no-mic: transcribe only what plays on the Mac.
 // --no-echo-cancellation: read the microphone without voice processing. With speakers, the microphone then also
 //   picks up the other participants.
@@ -348,7 +348,8 @@ struct MeetingListen {
         stamp.dateFormat = "yyyyMMdd-HHmmss"
         let outPath = options["out"] ?? "transcripts/\(stamp.string(from: Date())).jsonl"
         let seconds = options["seconds"].flatMap(Double.init)
-        let localeID = options["locale"] ?? "ja-JP"
+        // Default: the Mac's language if it is Japanese, English otherwise.
+        let localeID = options["locale"] ?? ((Locale.preferredLanguages.first ?? "").hasPrefix("ja") ? "ja-JP" : "en-US")
 
         // Handle Ctrl+C from the start: until capture begins (for example during the model download) it ends the process.
         signal(SIGINT, SIG_IGN)

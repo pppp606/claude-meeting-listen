@@ -11,7 +11,7 @@ look up technical questions in your repository, or collect the issues the meetin
 - macOS 26 or later on Apple silicon. Xcode (`swiftc`) to build it yourself; a release comes built. No external libraries.
 - The "System Audio Recording" and "Microphone" permissions for the terminal you launch it from
   (System Settings → Privacy & Security → Screen & System Audio Recording, and → Microphone).
-- The speech recognition model for the language you transcribe. The default language is Japanese (`ja-JP`).
+- The speech recognition model for the language you transcribe. The default language is the Mac's if it is Japanese (`ja-JP`), English (`en-US`) otherwise.
   This is not the dictation language you add in System Settings, and System Settings cannot install it:
   the tool downloads it on the first run (`Downloading the speech recognition model …`), which needs a network connection.
   Ctrl+C (or `stop.sh`) during the download cancels it; it starts again on the next run.
@@ -27,7 +27,7 @@ build/meeting-listen --out a.jsonl --seconds 60 --volatile
 | Argument | Meaning |
 |---|---|
 | `--out <file>` | Output file (JSONL). One line per utterance, with `speaker` (`others` or `me`), `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence` |
-| `--locale <id>` | Language to transcribe, as a locale identifier. Default: `ja-JP` |
+| `--locale <id>` | Language to transcribe, as a locale identifier. Default: `ja-JP` if the Mac's language is Japanese, `en-US` otherwise |
 | `--no-mic` | Transcribe only what plays on the Mac, not the microphone |
 | `--no-echo-cancellation` | Read the microphone without voice processing (see below) |
 | `--seconds <n>` | Stop after this many seconds |
@@ -231,8 +231,8 @@ raised. It is meant for that alone, not for minutes or running the meeting.
   copy the question, or ask about it under the card as with an answer.
 - In a `--replay` file, a batch whose first line is `@check` goes to the reviewer.
 
-**Preparing for the meeting.** Under **About this meeting**, say what the meeting is about (optional; "the weekly on the
-CSV export we are building") and click **Prepare** before it starts. The claude that answers questions then:
+**Preparing for the meeting.** The window asks in two steps: the repositories and services, then (after **Next**) what
+the meeting is about. Say it (optional; "the weekly on the CSV export we are building") and click **Prepare** before it starts. The claude that answers questions then:
 1. goes through the meetings saved before in the same repositories and picks the ones about the same subject, by their
    topic and content (not by you choosing one), and reads what was decided and which suggested questions are still open;
 2. looks into the subject: the spec or PRD and tickets in the services under **Also search**, and what has been built
@@ -249,7 +249,7 @@ The meeting's summaries and answers, with the questions asked about them, are sa
 (and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` (`kind`
 `carried` for a question still open from an earlier meeting) with the
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
-`startedAt`, `topic` (what the meeting is about, as typed before it), `prepared` (the preparation's `previous` meetings,
+`startedAt`, `language` and `locale` (what it was spoken and answered in), `topic` (what the meeting is about, as typed before it), `prepared` (the preparation's `previous` meetings,
 what it `read`, the open questions `resolved` since and its `notes`), `repositories`, `services`, `model`,
 `suggestQuestions`, `afterMeeting` (work recorded by `/meeting-recap`, kept when the window rewrites the file) and `transcripts`: the paths of the transcriber's
 full transcripts (`transcripts/<started>.jsonl`) the meeting was heard in, on this Mac. Stopping and listening again can
@@ -264,9 +264,10 @@ transcriber if the window started it.
   subcommands (`log`, `show`, `blame`, `grep`, `diff`, …) in the chosen repositories only. Anything else is refused without asking.
   It may also search the services you check under **Also search** (see below).
 - Options: `--repo <dir>` (repeat for several; skips the question and starts right away), `--topic <text>` (what the meeting is about; prepares for it first), `--service <name>` (an MCP server
-  to search, as `claude mcp list` names it; repeat for several), `--model <model>`, `--language <language>` (of the answers, default Japanese), `--locale <locale>` (for the transcriber),
+  to search, as `claude mcp list` names it; repeat for several), `--model <model>`, `--language <language>` (of the answers) and `--locale <locale>` (for the transcriber), which replace the
+  language in Settings (given one, the other follows it: Japanese, or English otherwise),
   `--no-suggest`, `--suggest-model <model>`, and `--interval`, `--trigger`, `--triage-model`, `--no-triage` for `follow.sh`.
-- The header shows the tokens this meeting has used (answers, suggestions and triage together, as Claude Code reports them
+- The header shows the tokens this meeting has used (answers, suggestions, triage and term corrections together, as Claude Code reports them
   after every reply; `follow.sh` appends triage's to `triage.usage`; the JSON has them by role under `usage`). Hovering it
   shows what is left of your Claude plan's 5-hour and weekly limits and when they reset, from the `rate_limit_event`
   that claude prints with every request (so it appears after the first answer).
@@ -277,6 +278,24 @@ transcriber if the window started it.
 - Setup problems are shown above the answers, with what to do: no Microphone or System Audio Recording permission (with a button
   that opens the right pane of System Settings), the speech model being downloaded (with its progress), an unsupported language,
   the scripts not installed, or claude not found or not signed in.
+- **Language.** Meetings are taken to be spoken in the Mac's language if it is Japanese, and in English otherwise. To change it,
+  open **Meetlint → Settings…** (⌘,) and choose 日本語 or English: it sets what is transcribed, what Claude writes in,
+  and the technical terms it corrects, from the next meeting on.
+- **Technical terms misheard.** Speech recognition writes "Claude Code" as クロールコード and プルリク as プロディク.
+  `skills/meeting-listen/vocabulary/<ja|en>.txt` list such terms with the forms they are heard as (about 130 for
+  Japanese meetings, 110 for English ones, as "clog code" and "pool request"; add your own), and the one for the
+  meeting's language is used. English forms are matched as whole words, regardless of case. Apple's recognizer cannot be given them (`SpeechTranscriber` ignores contextual strings; in
+  a test `DictationTranscriber` used them for one word and recognized the rest worse), so they are used afterwards: when
+  a summary, or what it was made from, has a heard form, Haiku judges from the transcript which ones were meant as the
+  term, and those are replaced in the summary (the JSON keeps the summary as made under `pointsAsHeard`); and the claudes
+  that answer and check are told which terms in their lines may have been misheard. A heard form followed by ー, or
+  inside a Latin word, or already the right form, is left alone. `MEETING_LISTEN_VOCABULARY` points to another directory
+  like it, or to one file for every language.
+- **Project terms.** The preparation also picks up words particular to the project from what it read (names of
+  features and screens, internal abbreviations, the services it uses; not people's names), and keeps them per repository
+  in `~/.local/share/meeting-listen/terms/<repository>-<hash>.txt`, one a line, the newest 100 (edit it freely). Both
+  claudes are told them, and every summary is given to Haiku with them, to find them misheard (only a word that is in
+  the transcript is replaced). They grow with each meeting prepared; the JSON has those picked up under `prepared.terms`.
 - `--replay <file>` delivers batches from a file (separated by blank lines) instead of listening, and `--sample` shows made-up cards; both are for trying the window out.
 
 ### Searching Notion and other services
@@ -286,10 +305,11 @@ on the git history, and specs, PRDs and decisions often live in Notion, Linear, 
 **Also search**, the window lists the MCP servers Claude Code has; check the ones Claude should search as well.
 
 1. Start the window. **Also search** fills in after about ten seconds (`claude mcp list` connects to every server).
-2. Check the services to search. The choice is remembered for the next meeting.
+2. Check the services to search. The window starts from the repositories and services of the last meeting in the
+   repository it was started in (or, with none, the services checked last time).
 3. A service you have not signed in to is under **Show N servers that need signing in or cannot connect**.
    Click its **Sign In** (see below).
-4. Click **Start Listening**. Whenever a question touches status, plans, schedules, specs or decisions, Claude searches the
+4. Click **Next**, then **Start Listening** (after saying what the meeting is about, if you like: see Preparing for the meeting). Whenever a question touches status, plans, schedules, specs or decisions, Claude searches the
    services alongside the code, even if nobody names them ("Is that implemented already?"). When someone asks whether
    something is done, it checks both the ticket and the git history, says so if they disagree, and cites each page it
    used by the service's name, its title and URL (`Notion: Release plan https://…`).

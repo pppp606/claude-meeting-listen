@@ -21,7 +21,14 @@ fi
 rm -rf "$OUT" "dist/$NAME.zip"
 mkdir -p "$OUT/build" "$OUT/scripts"
 for b in meeting-listen meeting-panel; do
-  swiftc -O -parse-as-library -target arm64-apple-macos26.0 "Sources/$b.swift" -o "$OUT/build/$b"
+  if [ "$b" = meeting-panel ]; then   # named Meetlint in the menu bar and the About window
+    scripts/info-plist.sh "$b" "$VERSION" "dist/$b-Info.plist"
+    PLIST="-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker dist/$b-Info.plist"
+  else
+    PLIST=
+  fi
+  # shellcheck disable=SC2086
+  swiftc -O -parse-as-library -target arm64-apple-macos26.0 "Sources/$b.swift" -o "$OUT/build/$b" $PLIST
   if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --options runtime --timestamp --entitlements scripts/entitlements.plist \
       --identifier "io.github.pppp606.meetlint.$b" --sign "$SIGN_IDENTITY" "$OUT/build/$b"

@@ -44,7 +44,11 @@ struct Options {
     var repos: [String] = []
     var services: [String] = []
     var model = "sonnet"
-    var language = "Japanese"
+    var language = "English"
+    /// The transcriber's locale (`--locale`); nil until the meeting's language is chosen.
+    var locale: String?
+    /// --language or --locale given: the window does not ask for the meeting's language.
+    var languageGiven = false
     var transcriberArgs: [String] = []
     var followArgs: [String] = []
     var replay: String?
@@ -69,8 +73,8 @@ struct Options {
             case "--repo": options.repos.append(normalizedPath(value(argument)))
             case "--service": options.services.append(value(argument))
             case "--model": options.model = value(argument)
-            case "--language": options.language = value(argument)
-            case "--locale": options.transcriberArgs += ["--locale", value(argument)]
+            case "--language": options.language = value(argument); options.languageGiven = true
+            case "--locale": options.locale = value(argument); options.languageGiven = true
             case "--replay": options.replay = (value(argument) as NSString).expandingTildeInPath
             case "--replay-interval":
                 guard let seconds = Double(value(argument)), seconds > 0 else { fail("--replay-interval must be a number of seconds") }
@@ -102,7 +106,27 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-let options = Options.parse(CommandLine.arguments)
+/// Set once at launch; the meeting's language (Store.meetingLanguage) changes `language` and `locale` before it starts.
+nonisolated(unsafe) var options = Options.parse(CommandLine.arguments)
+
+/// The languages a meeting can be in: what the transcriber listens for, what Claude writes in, and which vocabulary.
+enum MeetingLanguage: String, CaseIterable, Identifiable {
+    case japanese, english
+    var id: String { rawValue }
+    var locale: String { self == .japanese ? "ja-JP" : "en-US" }
+    var name: String { self == .japanese ? "Japanese" : "English" }
+    var label: String { self == .japanese ? "日本語" : "English" }
+
+    init?(locale: String) {
+        let code = locale.lowercased().prefix(2)
+        if code == "ja" { self = .japanese } else if code == "en" { self = .english } else { return nil }
+    }
+
+    /// The Mac's language if it is Japanese; English otherwise.
+    static var system: MeetingLanguage {
+        (Locale.preferredLanguages.first ?? "").lowercased().hasPrefix("ja") ? .japanese : .english
+    }
+}
 
 // MARK: - Processes
 
@@ -435,7 +459,7 @@ final class Investigator {
         `[others …]` lines are the other participants, `[me …]` lines are the user. A cheaper model has already picked
         these batches as likely to hold a question that the sources below can answer.
         The first lines of a batch may be earlier conversation, given as context: the question is usually near the end.
-        \(Investigator.topicLine(topic))
+        \(Investigator.topicLine(topic))\(ProjectTerms.line(repos))
         Repositories you may read (each is an additional working directory; your own working directory is empty):
         \(list)
         Search and read them with absolute paths. For git history, run only
@@ -477,7 +501,7 @@ final class Investigator {
         Lines from the transcript arrive with the conversation of the last few minutes: `[others …]` lines are the other
         participants, `[me …]` lines are the user. A cheaper model picked them because they state a decision, a plan, or a
         claim about how the software works.
-        \(Investigator.topicLine(topic))
+        \(Investigator.topicLine(topic))\(ProjectTerms.line(repos))
 
         Repositories you may read (each is an additional working directory; your own working directory is empty):
         \(list)
@@ -789,6 +813,8 @@ final class Card: ObservableObject, Identifiable {
     /// The preparation before the meeting (Store.prepare): it goes through the investigating claude like an answer,
     /// but is shown as Store.prep, never as a card.
     var isPrep = false
+    /// A summary as it was made, before its technical terms were corrected (Vocabulary).
+    var heardSummary: [String]?
 
     init(lines: [String], time: Date = Date()) {
         self.lines = lines
@@ -860,7 +886,7 @@ final class Store: ObservableObject {
     /// Whether to suggest questions to ask: always, unless started with --no-suggest.
     var suggesting: Bool { options.suggestions }
     /// Tokens used in this meeting: by the claude that answers, the reviewer, and triage (read from triage.usage).
-    enum Role { case answers, reviewer, triage }
+    enum Role { case answers, reviewer, triage, terms }
     @Published var usage: [Role: Usage] = [:]
     var totalUsage: Usage { usage.values.reduce(Usage(), +) }
     func count(_ event: [String: Any], as role: Role) {
@@ -897,6 +923,24 @@ final class Store: ObservableObject {
     @Published var topic = options.topic
     @Published var prep: Prep?
     @Published var prepExpanded = false
+    /// What meetings are spoken in, from Settings: "auto" (the Mac's language), or a MeetingLanguage. It sets the
+    /// transcriber's locale, the language Claude writes in, and the vocabulary.
+    @Published var languageSetting = UserDefaults.standard.string(forKey: "meetingLanguage") ?? "auto" {
+        didSet {
+            UserDefaults.standard.set(languageSetting, forKey: "meetingLanguage")
+            if choosing { applyLanguage() }   // a meeting under way keeps its language
+        }
+    }
+    var meetingLanguage: MeetingLanguage { MeetingLanguage(rawValue: languageSetting) ?? .system }
+
+    func applyLanguage() {
+        guard !options.languageGiven else { return }
+        options.locale = meetingLanguage.locale
+        options.language = meetingLanguage.name
+    }
+
+    /// The window before a meeting: 1 chooses the repositories and services, 2 says what the meeting is about.
+    @Published var setupStep = 1
     /// The tool the reviewer is using right now ("Searching Notion: …"), shown on the line that says it is checking.
     @Published var reviewActivity = ""
     /// The servers Claude Code lists that were not chosen; claude is started without them.
@@ -981,6 +1025,16 @@ final class Store: ObservableObject {
             source.resume()
             signalSources.append(source)
         }
+        if options.languageGiven {
+            // One of them given: the other follows it (Japanese, or English otherwise).
+            let japanese = options.language.lowercased().hasPrefix("japanese") || options.language == "日本語"
+            if options.locale == nil { options.locale = japanese ? "ja-JP" : "en-US" }
+            if !CommandLine.arguments.contains("--language") {
+                options.language = MeetingLanguage(locale: options.locale!) == .japanese ? "Japanese" : "English"
+            }
+        } else {
+            applyLanguage()
+        }
         if options.sample {
             choosing = false
             repos = [FileManager.default.currentDirectoryPath]
@@ -994,18 +1048,41 @@ final class Store: ObservableObject {
             if !topic.isEmpty { prepare() }   // --topic: prepare first; the meeting's batches wait for it
             return begin()
         }
-        loadServers()
         let here = FileManager.default.currentDirectoryPath
         let isRepo = FileManager.default.fileExists(atPath: here + "/.git")
         offered = (isRepo && !recent.contains(here) ? [here] : []) + recent
         if isRepo { repos = [here] }
+        // Start from what the last meeting in this repository looked into, and the services it searched.
+        if isRepo, let last = Store.lastMeeting(in: here) {
+            repos = last.repos.filter { FileManager.default.fileExists(atPath: $0) }
+            if !repos.contains(here) { repos.insert(here, at: 0) }
+            offered += repos.filter { !offered.contains($0) }
+            services = last.services
+        }
+        loadServers()
         status = "Choose repositories"
+    }
+
+    /// The newest meeting saved with this repository among those looked into.
+    static func lastMeeting(in repository: String) -> (repos: [String], services: [String])? {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: sessionsDirectory)) ?? [])
+            .filter { $0.hasSuffix(".json") }.sorted(by: >)
+        for name in names.prefix(50) {
+            guard let data = FileManager.default.contents(atPath: sessionsDirectory + "/" + name),
+                  let meeting = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let repos = meeting["repositories"] as? [String], repos.contains(repository) else { continue }
+            return (repos, meeting["services"] as? [String] ?? [])
+        }
+        return nil
     }
 
     /// Starts listening (or replaying) with the chosen repositories.
     func begin() {
         guard !repos.isEmpty else { return }
+        applyLanguage()
         choosing = false
+        prepExpanded = false
+        setupStep = 1
         sessionStarted = Date()
         transcriptFiles = []
         // Keep the order people are used to: new ones go last, and the oldest unchosen ones make room.
@@ -1016,7 +1093,7 @@ final class Store: ObservableObject {
         chooseServers()
         if options.repos.isEmpty { UserDefaults.standard.set(chosenServers.map(\.name), forKey: "services") }
         // Prepared with other repositories or services than these: that claude cannot answer with these ones.
-        if let prep, prep.repos != repos || prep.services != chosenServers.map(\.name) {
+        if let prep, prep.repos != repos || prep.services != chosenServers.map(\.name) || prep.language != options.language {
             dropPreparation()
         }
         if let file = options.replay { return startReplay(file) }
@@ -1083,7 +1160,8 @@ final class Store: ObservableObject {
         RESOLVED: <the open question> | <how it was settled, in a few words> | <evidence>
         OPEN: <the question still open, as it would be read out to the participants> | <what is still undecided, in one sentence> | <evidence>
         NOTES: <one line of background for checking what is said in this meeting: what was decided, what the spec says, what is built>
-        One line for each: PREVIOUS for each meeting, READ up to six, NOTES up to ten. Write the questions, the ways they
+        TERMS: <words particular to this project that people would say aloud in a meeting, as written in what you read, comma-separated: names of features, screens, internal abbreviations, products and services it uses; not file names, commands or code identifiers, not people's names, not common words>
+        One line for each: PREVIOUS for each meeting, READ up to six, NOTES up to ten; one TERMS line, up to twenty. Write the questions, the ways they
         were settled, what is undecided and the notes in \(options.language).
         """
     }
@@ -1145,6 +1223,10 @@ final class Store: ObservableObject {
                 prep.open += 1
             case "NOTES":
                 if !value.isEmpty { prep.notes.append(value) }
+            case "TERMS":
+                let terms = value.components(separatedBy: CharacterSet(charactersIn: ",、")).map { $0.trimmingCharacters(in: .whitespaces) }
+                for repository in prep.repos { ProjectTerms.add(terms, to: repository) }
+                prep.terms = terms.filter { !$0.isEmpty }
             default:
                 break
             }
@@ -1269,7 +1351,7 @@ final class Store: ObservableObject {
                 for _ in 0..<100 where transcriberRunning() { usleep(100_000) }
             }
             if !transcriberRunning() {
-                let out = runScript("start.sh", options.transcriberArgs, wait: true)
+                let out = runScript("start.sh", (options.locale.map { ["--locale", $0] } ?? []) + options.transcriberArgs, wait: true)
                 if out.hasPrefix("Error") { error = out.trimmingCharacters(in: .whitespacesAndNewlines) } else { started = true }
                 // "Transcription started: <file>"
                 if let line = out.split(separator: "\n").first(where: { $0.hasPrefix("Transcription started: ") }) {
@@ -1384,6 +1466,7 @@ final class Store: ObservableObject {
         try? FileManager.default.removeItem(atPath: Investigator.mcpConfig)
         offered = offered + recent.filter { !offered.contains($0) }
         if baseServers == nil { loadServers() }
+        setupStep = 1
         choosing = true
         status = "Choose repositories"
     }
@@ -1463,7 +1546,7 @@ final class Store: ObservableObject {
             \(recent.isEmpty ? "(none)" : recent.joined(separator: "\n"))
 
             The lines to check (the statements are usually near the end):
-            \(reviewedLines.joined(separator: "\n"))
+            \(reviewedLines.joined(separator: "\n"))\(Vocabulary.shared.note(for: reviewedLines.joined(separator: "\n")))
             """)
         reviewing = true
         reviewActivity = ""
@@ -1613,7 +1696,8 @@ final class Store: ObservableObject {
     /// The card is shown only once claude starts looking into the batch (or writes something other than `·`),
     /// so that batches it passes over never flash up.
     private func investigate(_ card: Card) {
-        enqueue(card, deeper: false, text: "New lines from the meeting transcript:\n" + card.lines.joined(separator: "\n"))
+        let lines = card.lines.joined(separator: "\n")
+        enqueue(card, deeper: false, text: "New lines from the meeting transcript:\n" + lines + Vocabulary.shared.note(for: lines))
     }
 
     /// A question the user typed under a card: about its answer, or something else to look into.
@@ -1697,9 +1781,22 @@ final class Store: ObservableObject {
         Task {
             var points: [String] = []
             var unavailable: String?
+            var heard: [String]?
+            var used: [String: Any]?
             do { points = try await Summarizer.summarize(text) }
             catch Summarizer.Failure.unavailable(let reason) { unavailable = reason }
             catch {}   // that part could not be summarized (the model's safety checks, …): go on with the next
+            // A technical term it may have misheard: Haiku corrects it from the transcript (in the summary only).
+            let found = points.isEmpty ? [] : Vocabulary.shared.misheard(in: points.joined(separator: "\n") + "\n" + text)
+            let terms = points.isEmpty ? [] : ProjectTerms.load(repos)
+            if !found.isEmpty || !terms.isEmpty,
+               let corrected = await Vocabulary.correct(points, transcript: text, found: found, terms: terms) {
+                used = corrected.usage
+                if corrected.points != points {
+                    heard = points
+                    points = corrected.points
+                }
+            }
             await MainActor.run {
                 let store = Store.shared
                 store.summarizing = false
@@ -1708,7 +1805,10 @@ final class Store: ObservableObject {
                     store.show(Notice(id: "summary", kind: .info, title: "No summaries of what was said",
                                       message: "They are made with Apple Intelligence on this Mac, which cannot be used now (\(unavailable)). Answers still appear."))
                 } else if !points.isEmpty, store.meeting == meeting {
-                    store.cards.insert(Card(summary: points), at: 0)
+                    if let used { store.count(["usage": used], as: .terms) }
+                    let card = Card(summary: points)
+                    card.heardSummary = heard
+                    store.cards.insert(card, at: 0)
                     store.saveSession()
                 }
                 store.flushSummary(force: false)
@@ -1725,7 +1825,9 @@ final class Store: ObservableObject {
         iso.timeZone = .current
         let entries: [[String: Any]] = cards.reversed().filter { !$0.busy || !$0.answer.isEmpty }.map { card in
             if let summary = card.summary {
-                return ["type": "summary", "time": iso.string(from: card.time), "points": summary]
+                var entry: [String: Any] = ["type": "summary", "time": iso.string(from: card.time), "points": summary]
+                if let heard = card.heardSummary { entry["pointsAsHeard"] = heard }
+                return entry
             }
             var entry: [String: Any] = [
                 "time": iso.string(from: card.time),
@@ -1759,15 +1861,19 @@ final class Store: ObservableObject {
                 "read": prep.read,
                 "resolved": prep.resolved.map { ["question": $0.question, "how": $0.how, "evidence": $0.evidence] },
                 "notes": prep.notes,
+                "terms": prep.terms,
             ] } ?? NSNull(),
             "savedAt": iso.string(from: Date()),
             "repositories": repos,
             "services": chosenServers.map(\.name),
             "model": options.model,
+            "language": options.language,
+            "locale": options.locale ?? "ja-JP",
             "suggestQuestions": suggesting,
             "transcripts": transcriptFiles,
             "usage": ["answers": (usage[.answers] ?? Usage()).json, "reviewer": (usage[.reviewer] ?? Usage()).json,
-                      "triage": (usage[.triage] ?? Usage()).json, "total": totalUsage.json],
+                      "triage": (usage[.triage] ?? Usage()).json, "terms": (usage[.terms] ?? Usage()).json,
+                      "total": totalUsage.json],
             "entries": entries,
         ]
         return try? JSONSerialization.data(withJSONObject: session, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
@@ -2072,6 +2178,217 @@ final class Store: ObservableObject {
     }
 }
 
+// MARK: - Vocabulary
+
+/// Technical terms speech recognition gets wrong ("クロールコード" for Claude Code), from vocabulary.txt beside the
+/// skill's bin directory. Recognition itself cannot be given them (SpeechTranscriber ignores contextual strings), so they
+/// are used afterwards: a summary with one is corrected by Haiku, and the claudes are told what may have been misheard.
+struct Vocabulary {
+    struct Term { let right: String; let heard: [String] }
+    let terms: [Term]
+
+    nonisolated(unsafe) private static var loaded: [String: Vocabulary] = [:]
+
+    /// The vocabulary of the meeting's language: vocabulary/<ja|en>.txt beside the skill's bin directory, or in
+    /// MEETING_LISTEN_VOCABULARY (a directory like it, or one file for every language).
+    static var shared: Vocabulary {
+        let code = String((options.locale ?? "ja-JP").lowercased().prefix(2))
+        if let vocabulary = loaded[code] { return vocabulary }
+        let vocabulary = load(code)
+        loaded[code] = vocabulary
+        return vocabulary
+    }
+
+    static func load(_ code: String) -> Vocabulary {
+        var candidates = [(options.bin as NSString).deletingLastPathComponent + "/vocabulary/\(code).txt"]
+        if let path = ProcessInfo.processInfo.environment["MEETING_LISTEN_VOCABULARY"] {
+            var directory: ObjCBool = false
+            let isDirectory = FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
+            candidates = [isDirectory ? path + "/\(code).txt" : path]
+        }
+        guard let text = candidates.lazy.compactMap({ try? String(contentsOfFile: $0, encoding: .utf8) }).first else {
+            return Vocabulary(terms: [])
+        }
+        let terms = text.split(whereSeparator: \.isNewline).compactMap { raw -> Term? in
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.hasPrefix("#"), let colon = line.firstIndex(of: ":") else { return nil }
+            let right = line[..<colon].trimmingCharacters(in: .whitespaces)
+            let heard = line[line.index(after: colon)...].split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 3 }
+            return right.isEmpty || heard.isEmpty ? nil : Term(right: right, heard: heard)
+        }
+        return Vocabulary(terms: terms)
+    }
+
+    /// Where a heard form is not part of a longer word: not followed by "ー" ("イシュ" in "イシュー"), nor inside a Latin
+    /// word. Other katakana around it is allowed, for compounds ("プロディクレビュー").
+    static func occurrences(of heard: String, in text: String, right: String = "") -> [Range<String.Index>] {
+        func latin(_ c: Character?) -> Bool { c.map { $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false }
+        var found: [Range<String.Index>] = []
+        var from = text.startIndex
+        while let range = text.range(of: heard, options: .caseInsensitive, range: from..<text.endIndex) {
+            let before = range.lowerBound > text.startIndex ? text[text.index(before: range.lowerBound)] : nil
+            let after = range.upperBound < text.endIndex ? text[range.upperBound] : nil
+            let joined = after == "ー" || (latin(heard.first) && latin(before)) || (latin(heard.last) && latin(after))
+                || (!right.isEmpty && text[range.lowerBound...].prefix(right.count).lowercased() == right.lowercased())   // already right
+            if !joined { found.append(range) }
+            from = range.upperBound
+        }
+        return found
+    }
+
+    /// The text with the heard form replaced where it stands as a word of its own.
+    static func replace(_ heard: String, with right: String, in text: String) -> String {
+        var result = text
+        for range in occurrences(of: heard, in: text, right: right).reversed() { result.replaceSubrange(range, with: right) }
+        return result
+    }
+
+    /// The heard forms in the text, each with the term it may stand for.
+    func misheard(in text: String) -> [(heard: String, right: String)] {
+        var found: [(heard: String, right: String)] = []
+        for term in terms {
+            for heard in term.heard where !Vocabulary.occurrences(of: heard, in: text, right: term.right).isEmpty
+                && !found.contains(where: { $0.heard == heard }) {
+                found.append((heard, term.right))
+            }
+        }
+        return found
+    }
+
+    /// For a claude reading the lines: what may have been misheard in them ("" when nothing).
+    func note(for text: String) -> String {
+        let found = misheard(in: text)
+        guard !found.isEmpty else { return "" }
+        return "\n\nSpeech recognition may have misheard these technical terms (read them so when the context fits): "
+            + found.map { "\($0.heard) → \($0.right)" }.joined(separator: ", ")
+    }
+
+    /// Haiku judges, from the transcript, which heard forms stand for the term, and finds the project's terms misheard;
+    /// those are replaced in the summary. Nil if it could not judge.
+    static func correct(_ points: [String], transcript: String, found: [(heard: String, right: String)],
+                        terms: [String] = []) async -> (points: [String], usage: [String: Any]?)? {
+        guard let claude = findExecutable("claude") else { return nil }
+        var prompt = "Speech recognition turned a meeting into the transcript below. It often mishears technical terms.\n"
+        if !found.isEmpty {
+            prompt += """
+
+                For each of these words in it, decide from the context whether it was meant as the technical term on the
+                right, or is right as it is (a real word, a name):
+                \(found.map { "\($0.heard) => \($0.right)" }.joined(separator: "\n"))
+
+                """
+        }
+        if !terms.isEmpty {
+            prompt += """
+
+                These are terms used in this project. Find words in the transcript that are one of them misheard (sounding
+                alike, written differently), only where the context makes it clear:
+                \(terms.joined(separator: ", "))
+
+                """
+        }
+        prompt += """
+
+            Reply with one line for each word, and nothing else: the word exactly as written in the transcript, " => ", and
+            either the term it stands for or "keep". \(found.isEmpty ? "Reply with nothing if no word is misheard." : "")
+
+            Transcript:
+            \(transcript)
+            """
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: claude)
+                process.arguments = ["-p", "--model", "haiku", "--no-session-persistence", "--output-format", "json",
+                                     "--tools", "", "--strict-mcp-config"]
+                try? FileManager.default.createDirectory(atPath: panelDirectory, withIntermediateDirectories: true)
+                process.currentDirectoryURL = URL(fileURLWithPath: panelDirectory)
+                let input = Pipe(), output = Pipe()
+                process.standardInput = input
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                do { try process.run() } catch { return continuation.resume(returning: nil) }
+                input.fileHandleForWriting.write(Data(prompt.utf8))
+                try? input.fileHandleForWriting.close()
+                let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: timer)
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                timer.cancel()
+                guard process.terminationStatus == 0,
+                      let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      reply["is_error"] as? Bool != true,
+                      let text = reply["result"] as? String else { return continuation.resume(returning: nil) }
+                var corrected = points
+                for line in text.split(whereSeparator: \.isNewline) {
+                    let parts = line.components(separatedBy: "=>").map { $0.trimmingCharacters(in: .whitespaces) }
+                    guard parts.count == 2, parts[0].count >= 2, parts[1].lowercased() != "keep",
+                          parts[0].lowercased() != parts[1].lowercased() else { continue }
+                    // Only a listed pair, or a project term for a word that is in the transcript.
+                    let listed = found.first { $0.heard.lowercased() == parts[0].lowercased() && $0.right.lowercased() == parts[1].lowercased() }
+                    let term = terms.first { $0.lowercased() == parts[1].lowercased() }
+                    guard let right = listed?.right ?? (term != nil && transcript.range(of: parts[0], options: .caseInsensitive) != nil ? term : nil)
+                    else { continue }
+                    corrected = corrected.map { Vocabulary.replace(listed?.heard ?? parts[0], with: right, in: $0) }
+                }
+                continuation.resume(returning: (corrected, reply["usage"] as? [String: Any]))
+            }
+        }
+    }
+}
+
+// MARK: - Project terms
+
+/// Words particular to a project (feature and screen names, internal abbreviations, the services it uses), picked up by
+/// the preparation from what it read, kept per repository in terms/<name>-<hash>.txt (one a line, newest last; the
+/// user may edit it). The claudes are told them, and Haiku looks for them misheard in the summaries.
+enum ProjectTerms {
+    static let directory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/terms"
+    static let limit = 100
+
+    static func file(_ repository: String) -> String {
+        // FNV-1a: stable across launches, unlike hashValue.
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in repository.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return directory + "/" + (repository as NSString).lastPathComponent + "-" + String(hash % 0xFFFFFF, radix: 16) + ".txt"
+    }
+
+    static func load(_ repository: String) -> [String] {
+        guard let text = try? String(contentsOfFile: file(repository), encoding: .utf8) else { return [] }
+        return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    }
+
+    /// The terms of all these repositories, newest first, at most `limit`.
+    static func load(_ repositories: [String]) -> [String] {
+        var all: [String] = []
+        for term in repositories.flatMap({ load($0).reversed() }) where !all.contains(where: { $0.lowercased() == term.lowercased() }) {
+            all.append(term)
+        }
+        return Array(all.prefix(limit))
+    }
+
+    /// Adds terms (one seen again moves to the end), keeping the newest `limit`.
+    static func add(_ terms: [String], to repository: String) {
+        let new = terms.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " `\"'「」")) }
+            .filter { $0.count >= 2 && $0.count <= 40 }
+        guard !new.isEmpty else { return }
+        var list = load(repository).filter { old in !new.contains { $0.lowercased() == old.lowercased() } } + new
+        if list.count > limit { list.removeFirst(list.count - limit) }
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        let header = "# Terms of \(repository), picked up by meeting-panel's preparation. One a line; edit freely.\n"
+        try? (header + list.joined(separator: "\n") + "\n").write(toFile: file(repository), atomically: true, encoding: .utf8)
+    }
+
+    /// For a claude's system prompt ("" when none).
+    static func line(_ repositories: [String]) -> String {
+        let terms = load(repositories)
+        return terms.isEmpty ? "" : "Terms used in this project (speech recognition may mishear them; read misheard words as these when the context fits): \(terms.joined(separator: ", "))\n"
+    }
+}
+
 // MARK: - Preparation
 
 /// What Claude found out before the meeting (Store.prepare): which earlier meetings it went by, what it read, and which
@@ -2085,12 +2402,15 @@ struct Prep {
     var repos: [String]
     var services: [String]
     var topic: String
+    var language = options.language
     var previous: [(file: String, label: String)] = []
     var read: [String] = []
     var resolved: [(question: String, how: String, evidence: String)] = []
     var open = 0
     /// Background for the reviewer, which starts afresh with every check.
     var notes: [String] = []
+    /// Words particular to the project it picked up (ProjectTerms).
+    var terms: [String] = []
     var seconds = 0.0
 
     /// "Dec 3" for 20261203-100000.json, as the panel names saved meetings.
@@ -2379,9 +2699,38 @@ struct RepoPicker: View {
     @EnvironmentObject var store: Store
 
     var body: some View {
-        let candidates = store.offered
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
+            if store.setupStep == 1 { sources } else { meeting }
+            Divider()
+            HStack {
+                if store.setupStep == 2 {
+                    Button("Back") { store.setupStep = 1 }
+                    Text("Step 2 of 2").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Text("Step 1 of 2").font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if store.setupStep == 1 {
+                    Button("Next") { store.setupStep = 2 }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(store.repos.isEmpty)
+                } else {
+                    Button(options.replay == nil ? "Start Listening" : "Start Replay") { store.begin() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(store.repos.isEmpty)
+                }
+            }
+            .padding(12)
+        }
+        .sheet(item: $store.login) { login in
+            LoginSheet(login: login).environmentObject(store)
+        }
+    }
+
+    /// Step 1: the repositories to look into, and the MCP servers to search.
+    private var sources: some View {
+        let candidates = store.offered
+        return ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Repositories to look into").font(.headline)
@@ -2411,20 +2760,6 @@ struct RepoPicker: View {
                             .foregroundStyle(.secondary)
                     }
                     services.padding(.top, 8)
-                    Text("About this meeting").font(.headline).padding(.top, 8)
-                    TextField("Optional, e.g. The weekly on the CSV export we are building", text: $store.topic, axis: .vertical)
-                        .lineLimit(1...3)
-                        .textFieldStyle(.roundedBorder)
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Button("Prepare") { store.prepare() }
-                            .disabled(store.repos.isEmpty || store.topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                      || store.prep?.state == .running)
-                        Text("Claude reads the last meetings on it, the spec, tickets and recent work before you start. It takes a minute or two; you can start listening meanwhile.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let prep = store.prep { PrepStatusView(prep: prep) }
                 }
                 .padding(16)
             }
@@ -2433,18 +2768,46 @@ struct RepoPicker: View {
                 withAnimation { proxy.scrollTo(name, anchor: .center) }
                 store.reveal = nil
             }
-            }
-            Divider()
-            HStack {
-                Spacer()
-                Button(options.replay == nil ? "Start Listening" : "Start Replay") { store.begin() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(store.repos.isEmpty)
-            }
-            .padding(12)
         }
-        .sheet(item: $store.login) { login in
-            LoginSheet(login: login).environmentObject(store)
+    }
+
+    /// Step 2: what the meeting is about, and the preparation for it. Both optional.
+    private var meeting: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("What is this meeting about?").font(.headline)
+                Text("Optional. Claude keeps it in mind when it answers and checks what is said.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextEditor(text: $store.topic)
+                    .font(.body)
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(minHeight: 110, maxHeight: 200)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
+                    .overlay(alignment: .topLeading) {
+                        if store.topic.isEmpty {
+                            Text("e.g. The weekly on the CSV export: what is left before the release")
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Button("Prepare") { store.prepare() }
+                        .disabled(store.repos.isEmpty || store.topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || store.prep?.state == .running)
+                    Text("Claude reads the last meetings on it, the spec, tickets and recent work before you start. It takes a minute or two; you can start listening meanwhile.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let prep = store.prep { PrepStatusView(prep: prep) }
+            }
+            .padding(16)
         }
     }
 
@@ -2868,6 +3231,7 @@ struct CardView: View {
                 .help("Ask a question or what to look into")
                 .accessibilityLabel("Ask")
             }
+            .foregroundStyle(open ? Color.primary : Color.secondary)
             }
             if card.asking { QuestionField(card: card) }
         }
@@ -3215,6 +3579,11 @@ struct MarkdownView: View {
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // The menu bar names the app after the process; the binary keeps its name (meeting-panel) for the scripts.
+        ProcessInfo.processInfo.processName = "Meetlint"
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -3231,20 +3600,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
+/// Settings (⌘,): what meetings are spoken in. Most people never change it: it follows the Mac's language.
+struct SettingsView: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        Form {
+            Picker("Meetings are spoken in", selection: $store.languageSetting) {
+                Text("Automatic (\(MeetingLanguage.system.label))").tag("auto")
+                ForEach(MeetingLanguage.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+            .disabled(options.languageGiven)
+            Text(options.languageGiven
+                 ? "Set by --language or --locale when Meetlint was started."
+                 : "What is transcribed, what Claude writes in, and which technical terms it corrects. A meeting under way keeps its language; the next one uses this.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
+/// The About window: what Meetlint is, its version, and where it comes from.
+@MainActor func showAbout() {
+    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+    let credits = NSMutableAttributedString()
+    let body: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor]
+    let note: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor]
+    let centered = NSMutableParagraphStyle()
+    centered.alignment = .center
+    credits.append(NSAttributedString(string: """
+        Listens to your meeting on this Mac and answers its technical questions from your code, specs and tickets, \
+        and suggests what to settle before anyone builds it.
+
+        """, attributes: body))
+    credits.append(NSAttributedString(string: "github.com/pppp606/meetlint", attributes: body.merging([
+        .link: URL(string: "https://github.com/pppp606/meetlint")!,
+    ]) { $1 }))
+    credits.append(NSAttributedString(string: """
+
+
+        Runs Claude Code on this Mac, with your own Claude account. Speech is transcribed on this Mac; \
+        what Claude reads is sent as Claude Code sends it.
+        """, attributes: note))
+    credits.addAttribute(.paragraphStyle, value: centered, range: NSRange(location: 0, length: credits.length))
+    NSApp.orderFrontStandardAboutPanel(options: [
+        .applicationName: "Meetlint",
+        .applicationVersion: version,
+        .version: "",
+        .credits: credits,
+    ])
+    NSApp.activate(ignoringOtherApps: true)
+}
+
 @main
 struct MeetingPanelApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var store = Store.shared
 
     var body: some Scene {
-        Window("Meeting Panel", id: "main") {
+        Window("Meetlint", id: "main") {
             ContentView()
                 .environmentObject(store)
                 .frame(minWidth: 340, minHeight: 280)
         }
         .defaultSize(width: 420, height: 600)
         .windowResizability(.contentMinSize)
+        Settings {
+            SettingsView().environmentObject(store)
+        }
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Meetlint") { showAbout() }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("New Meeting") { store.newMeeting() }
                     .keyboardShortcut("n")

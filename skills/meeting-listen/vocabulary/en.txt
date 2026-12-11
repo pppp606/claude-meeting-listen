@@ -1,0 +1,132 @@
+# Technical terms that speech recognition often gets wrong in English meetings, for meeting-panel.
+# Each line: the right form, a colon, then forms it has been heard as (comma-separated, matched as whole words and
+# regardless of case). When a heard form appears in what was said, meeting-panel asks Claude (Haiku) which ones were
+# meant as the term, judging from the context (many heard forms are real words), corrects the summary, and tells the
+# claude that answers what may have been misheard. Avoid heard forms that are common on their own ("slack", "notion"):
+# each match costs a call. Add the ones you see, and send them upstream if they are common.
+
+# AI and coding tools
+Claude Code: clog code, clod code, cloud code, clawed code, claw code, cloud coat, clark code
+Claude: clawed, clod
+Anthropic: and tropic, anne tropic
+ChatGPT: chat gbt, chat g p t, chad gpt, chat gtp
+OpenAI: open eye, open a i
+Gemini: jim and i, gem in eye
+Copilot: co-pilot app
+MCP: m c p, mcb, emcee p
+LLM: l l m, elle elle em
+RAG: rack pipeline
+LangChain: lang chain, lane chain, long chain
+Hugging Face: hugging phase
+Cursor: curser
+Ollama: alama, o llama, olama
+
+# Git and code review
+GitHub: get hub, git hub, kit hub, gid hub
+GitLab: get lab, git lab, kit lab
+pull request: pool request, pole request, full request
+PR: p r, pee are
+merge conflict: merch conflict, murder conflict
+rebase: re-base, ribase
+cherry-pick: cherry pic, cherry pig
+LGTM: l g t m
+monorepo: mono repo, mona repo, mono ripple
+
+# Issues, docs and chat
+Jira: gira, jeera, jera
+Confluence: con fluence
+Notion page: ocean page, motion page
+Figma: fig ma, figment, sigma file, sigma design
+Asana: a sauna, assana
+Miro board: mirror board, mero board
+PRD: p r d
+backlog: back log
+
+# Environments and release
+staging: stage ing
+deploy: the ploy
+rollback: role back
+hotfix: hot fix
+feature flag: feature flak
+CI/CD: c i c d, see icy d
+GitHub Actions: get hub actions, git hub actions
+E2E: e to e, e two e
+QA: q a
+regression: regretion
+
+# Cloud and infrastructure
+AWS: a w s, a ws
+GCP: g c p
+Azure: a zure, as your, azur
+Vercel: versel, vessel, versaille, versailles, ver cell, purcell, marcel
+Netlify: net lify, netli fy, nettlify
+Cloudflare: cloud flair, cloud flare
+Firebase: fire base
+Supabase: super base, soup a base, supa base
+Heroku: hero coo, hiroku
+Docker: dakar
+Kubernetes: cubernates, cooper netties, kuber nettis, cuban eddies, cooper nettys, kubernetties, coober netties
+kubectl: cube control, cube cuddle, cube c t l, kube cuddle
+Terraform: terra form
+Lambda: lamb da, lamda
+EC2: e c two, easy two
+S3: s three
+DynamoDB: dynamo d b
+BigQuery: big query, big curry
+Postgres: post grass, post gress, post chris
+MySQL: my sequel, my s q l
+SQLite: sequel light, sql light
+Redis: red is, reddis, radish
+Elasticsearch: elastic search
+Datadog: data dog, at agen, data doc
+Sentry: century, sentri
+Grafana: graphana, grafanna
+Prometheus: promethius
+OAuth: oh auth, o auth
+JWT: j w t
+SSO: s s o
+VPN: v p n
+CDN: c d n
+DNS: d n s
+SDK: s d k
+API: a p i
+CLI: c l i
+
+# Languages and frameworks
+TypeScript: type script
+JavaScript: java script
+Python: pie thon
+Kotlin: cotton, cotlin
+SwiftUI: swift u i, swift you eye
+Xcode: x code, ex code
+React: re act
+Next.js: next js, next jay s, nexus js
+Node.js: node js, node jay s
+Vue: view js, view.js
+Nuxt: nuxed
+Svelte: svelt, felt kit, svelt kit
+Tailwind: tail wind, tale wind
+GraphQL: graph q l, graph ql, graph cool
+gRPC: g r p c
+JSON: jason, jay son
+YAML: yamel, yam l
+CSV: c s v
+SQL: s q l
+WebSocket: web socket
+Webhook: web hook
+iOS: i o s, eye os
+Prisma: prism a
+Zod: sod schema
+Vite: veet
+pnpm: p n p m
+npm: n p m
+Homebrew: home brew
+
+# Product and process
+UI: u i
+UX: u x
+MVP: m v p
+KPI: k p i
+OKR: o k r
+A/B test: a b test, ab test
+sprint: spring planning, spring review

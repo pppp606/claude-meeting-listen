@@ -10,7 +10,9 @@ for b in meeting-listen meeting-panel; do
   [ -x "build/$b" ] || { echo "build/$b is missing: run make build first" >&2; exit 1; }
 done
 mkdir -p "$SKILLS_DIR/meeting-listen/bin" "$SKILLS_DIR/meeting-issues" "$SKILLS_DIR/meeting-recap"
-cp skills/meeting-listen/SKILL.md "$SKILLS_DIR/meeting-listen/SKILL.md"
+cp skills/meeting-listen/SKILL.md "$SKILLS_DIR/meeting-listen/"
+rm -rf "$SKILLS_DIR/meeting-listen/vocabulary" "$SKILLS_DIR/meeting-listen/vocabulary.txt"
+cp -R skills/meeting-listen/vocabulary "$SKILLS_DIR/meeting-listen/vocabulary"
 cp skills/meeting-listen/bin/*.sh build/meeting-listen build/meeting-panel "$SKILLS_DIR/meeting-listen/bin/"
 chmod +x "$SKILLS_DIR/meeting-listen/bin/"*
 cp skills/meeting-issues/SKILL.md "$SKILLS_DIR/meeting-issues/SKILL.md"

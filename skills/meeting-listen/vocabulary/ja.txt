@@ -1,0 +1,157 @@
+# Technical terms that speech recognition often gets wrong in Japanese meetings, for meeting-panel.
+# Each line: the right form, a colon, then forms it has been heard as (comma-separated).
+# When a heard form appears in what was said, meeting-panel asks Claude (Haiku) which ones were meant as the term,
+# judging from the context (a heard form can be a real word too), corrects the summary, and tells the claude that
+# answers what may have been misheard. Keep heard forms specific (three characters or more), and never a prefix of the
+# right form; add the ones you see, and send them upstream if they are common.
+
+# AI and coding tools
+Claude Code: クロールコード, クロードコード, クッとコード, 黒とコード, クラウドコード, クローズコード
+Claude: クロウド
+Anthropic: アンソロピック, アンスロピック, アンソロピク
+ChatGPT: チャットジーピーティー, チャットGPT, チャットGTP
+OpenAI: オープンエーアイ, オープンAI
+Gemini: ジェミナイ
+Copilot: コパイロッド
+MCP: エムシーピー, MCB, エムシービー
+LLM: エルエルエム
+プロンプト: プロントプ, プロンプド
+エージェント: エージェンド, エイジェント
+
+# Git and code review
+GitHub: ギットハブ, ギッハブ, ジサブ, ギットハム, ギッドハブ
+GitLab: ギットラボ, ギッドラブ, ギットラブ
+プルリク: プロディク, ブルリック, プルリック, プルーリク, フルリク, プルリ区
+プルリクエスト: ブルリクエスト, プルーリクエスト
+マージ: マージュ
+コンフリクト: コンフリクド, コンプリクト
+リベース: リベイス, リーベース
+ブランチ: ブランチュ, ブラウンチ
+コミット: コミッド, コミット君
+リバート: リバード
+LGTM: エルジーティーエム
+Approve: アプルーブ, アプルーブド
+
+# Issues, docs and chat
+Jira: ジーラ, ジイラ
+Notion: ノーショーン, ノーシャン
+Confluence: コンフルーエンス
+Slack: スラッグ
+Figma: フィグマー, ピグマ
+Google Docs: グーグルドックス
+Googleスプレッドシート: スプレッドシード
+チケット: ティケット
+バックログ: バックロク
+スプリント: スプリンド
+エピック: エピッグ
+カンバン: 看板ボード
+PRD: ピーアールディー
+仕様書: 使用書
+要件定義: 用件定義
+議事録: 技術録, 義事録
+
+# Environments and release
+ステージング: ステージ具, ステイジング, ステジング
+ステージ環境: ステージ鑑境
+本番環境: 本番鑑境
+デプロイ: ディプロイ, デプロイド
+リリース: リリーズ, リリス
+ロールバック: ロールバッグ
+ホットフィックス: ホットフィクス
+フィーチャーフラグ: フューチャーフラグ, フィーチャーフラッグ
+カナリアリリース: カナリヤリリース
+CI: シーアイ
+CD: シーディー
+CI/CD: シーアイシーディー
+GitHub Actions: ギットハブアクションズ, ジサブアクション
+E2E: イーツーイー, イートゥーイー
+単体テスト: 短大テスト
+結合テスト: 結合手すと
+回帰テスト: 開期テスト
+デグレ: デグレー, デグレイ
+
+# Cloud and infrastructure
+AWS: エーダブリューエス, エーダブルエス
+GCP: ジーシーピー
+Azure: アジュア
+Vercel: バーセル, バーサル, ヴァーセル, ベルセル
+Cloudflare: クラウドフレアー
+Supabase: スパベース
+Kubernetes: クバネティス, クーバネティス, キューバネティス, キューバーニーツ, ユーバニーズ, クベルネテス
+EC2: イーシーツー
+S3: エススリー
+ECS: イーシーエス
+RDS: アールディーエス
+DynamoDB: ダイナモディービー
+BigQuery: ビッグクエリ, ビッククエリ
+Datadog: データドック
+Sentry: セントリ
+New Relic: ニューレリック
+CDN: シーディーエヌ
+DNS: ディーエヌエス
+VPN: ブイピーエヌ
+SSO: エスエスオー
+OAuth: オーアウス
+JWT: ジェイダブリューティー, ジョット
+
+# Languages and frameworks
+TypeScript: タイプスクリプド
+Python: パイセン
+React: リアクド
+Next.js: ネクストジェイエス, ネクストJS
+Node.js: ノードジェイエス, ノードJS
+Tailwind: テールウィンド
+GraphQL: グラフキューエル, グラフQL
+REST API: レストエーピーアイ
+API: エーピーアイ, A P I
+SDK: エスディーケー
+CLI: シーエルアイ
+JSON: ジェーソン
+YAML: ヤメル
+CSV: シーエスブイ
+SQL: エスキューエル, シークエル
+Redis: リディス
+Webhook: ウェブホック
+iOS: アイオーエス
+
+# Design and product
+UI: ユーアイ
+UX: ユーエックス, ユーア
+デザインシステム: デザインシステマ
+プロトタイプ: プロトタイフ
+モック: モッグ
+MVP: エムブイピー
+KPI: ケーピーアイ
+OKR: オーケーアール
+ロードマップ: ロードマッフ
+A/Bテスト: エービーテスト
+
+# Development words
+リファクタ: リファクター, リファクタ区
+マイグレーション: マイグレイション
+スキーマ: スキマー
+インデックス: インデクス
+非同期: 非同木
+同期処理: 同期書
+スループット: スループッド
+タイムアウト: タイムアウド
+リトライ: リトライド
+アラート: アラード
+インシデント: インシデンド
+ポストモーテム: ポストモーテン
+オンコール: オンコーる
+脆弱性: 脆弱生
+セキュリティパッチ: セキュリティーパッチ
+依存関係: 依存閑係
+パッケージ: パッケイジ
+バージョンアップ: バージョンアッフ
+アップデート: アップデード
+アーキテクチャ: アーキテクチャー
+マイクロサービス: マイクロサービズ
+モノレポ: モノレフォ
+フロントエンド: フロントエント
+バックエンド: バックエント
+SRE: エスアールイー
+ペアプロ: ペアプル
+モブプロ: モブプル
+振り返り: 振り帰り

@@ -11,9 +11,11 @@ build/meeting-listen: Sources/meeting-listen.swift
 	swiftc -O -parse-as-library Sources/meeting-listen.swift -o build/meeting-listen
 
 # The window that shows investigation results (see Sources/meeting-panel.swift). Optional: the skills do not use it.
-build/meeting-panel: Sources/meeting-panel.swift
+build/meeting-panel: Sources/meeting-panel.swift scripts/info-plist.sh
 	mkdir -p build
-	swiftc -O -parse-as-library Sources/meeting-panel.swift -o build/meeting-panel
+	scripts/info-plist.sh meeting-panel "$$(git describe --tags --always --dirty 2>/dev/null || echo dev)" build/meeting-panel-Info.plist
+	swiftc -O -parse-as-library Sources/meeting-panel.swift -o build/meeting-panel \
+	  -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker build/meeting-panel-Info.plist
 
 # Installs the skills as personal Claude Code skills (available from any repository); see install.sh.
 install: build
