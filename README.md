@@ -46,15 +46,31 @@ That keeps the other participants out of the `me` lines when you listen on speak
 (for example, if it changes how other audio sounds), turn it off with `--no-echo-cancellation`, or use headphones.
 If the microphone cannot be used, the tool prints a warning and transcribes only what plays on the Mac.
 
+## Meetlint.app
+
+Download `Meetlint.dmg` from [Releases](https://github.com/pppp606/meetlint/releases/latest), open it, and drag Meetlint
+into Applications. It is built for Apple silicon, signed and notarized. Open it like any app; it needs
+[Claude Code](https://claude.com/claude-code), installed and signed in, and `python3` (the Command Line Tools have it).
+At launch it:
+
+- copies its skills (`/meetlint-listen`, `/meetlint-issues`, `/meetlint-recap`) and the transcriber into `~/.claude/skills`,
+  once for each version, so that they are there in Claude Code as well;
+- gets the speech model for the meetings' language ready, with the download's progress in the window if it is not on the Mac;
+- takes `PATH` from your login shell, so that claude and the MCP servers it starts find what they find in a terminal.
+
+macOS asks for the microphone and for the sound the Mac plays the first time a meeting starts: allow both for Meetlint.
+The status line indicator (below) is not set up by the app; turn it on under Settings (⌘,) if you want it.
+
+`make app` builds `build/Meetlint.app` (signed ad hoc) to try it out; `make dist` builds `dist/Meetlint.dmg`, signed and
+notarized when it can be (see `scripts/dist.sh`).
+
 ## Letting Claude Code listen to a meeting
 
 ```sh
 make install     # installs three skills and the tool into ~/.claude/skills/
 ```
 
-Without Xcode, download `meetlint-<version>.zip` from [Releases](https://github.com/pppp606/meetlint/releases), unzip it,
-and run `./install.sh` in it: the same, with the binaries already built (for Apple silicon, signed and notarized).
-`make dist` builds such a release (see `scripts/dist.sh` for signing and notarizing).
+Without Xcode, install Meetlint.app (above) and open it once: it puts the same skills in place.
 
 Installed before the rename to Meetlint (the skills `/meeting-listen`, `/meeting-issues` and `/meeting-recap`)? Installing again
 moves `~/.local/share/meeting-listen` to `~/.local/share/meetlint`, removes the old skills, and renames the `MEETING_LISTEN_*`
@@ -200,7 +216,8 @@ That command gets the same input, and its output follows the indicator (`🔴 RE
 (the pin button in its header keeps it in front of other windows):
 
 ```sh
-~/.claude/skills/meetlint-listen/bin/meetlint
+open -a Meetlint                              # Meetlint.app
+~/.claude/skills/meetlint-listen/bin/meetlint # after make install; started from a terminal, it asks for the terminal's permissions
 ```
 
 The window first asks which repositories Claude may read: the current directory is filled in if it is a git repository,

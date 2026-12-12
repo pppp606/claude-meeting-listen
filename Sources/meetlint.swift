@@ -1915,16 +1915,7 @@ final class Store: ObservableObject {
 
     /// Lines from the transcriber and follow.sh that are not utterances: setup problems become notices.
     private func handleStatus(_ line: String) {
-        if line.hasPrefix("Downloading the speech recognition model for ") {
-            let locale = line.dropFirst("Downloading the speech recognition model for ".count).prefix { $0 != " " }
-            show(Notice(id: "model", kind: .info, title: "Downloading the speech recognition model (\(locale))",
-                        message: "Only the first time for each language. Transcription starts when it is done.", progress: 0))
-        } else if line.hasPrefix("Downloading: "), let percent = Double(line.dropFirst("Downloading: ".count).prefix { $0.isNumber }),
-                  var notice = notices.first(where: { $0.id == "model" }) {
-            notice.progress = percent / 100
-            show(notice)
-        } else if line.hasPrefix("Installed the speech recognition model") {
-            dismiss("model")
+        if handleModelLine(line, preparing: false) {
         } else if line.hasPrefix("Warning: no Microphone permission") {
             show(Notice(id: "microphone", kind: .warning, title: "Microphone access is off",
                         message: "Only what plays on the Mac is transcribed, not your own voice. Allow \(launchingApp) under Microphone, then quit and start Meetlint again.",
@@ -1940,12 +1931,6 @@ final class Store: ObservableObject {
             let locale = line.components(separatedBy: " ").last ?? ""
             show(Notice(id: "transcriber", kind: .error, title: "Speech recognition does not support \(locale)",
                         message: "Start Meetlint with \u{2011}\u{2011}locale and a supported language, for example \u{2011}\u{2011}locale\u{00A0}en\u{2011}US."))
-        } else if line.hasPrefix("Error: could not download the speech recognition model") {
-            dismiss("model")
-            let detail = line.dropFirst("Error: ".count)
-            show(Notice(id: "transcriber", kind: .error, title: "Could not download the speech recognition model",
-                        message: detail.contains("did not offer a download") ? String(detail)
-                            : "Check the network connection, then quit and start Meetlint again. " + detail))
         } else if line.hasPrefix("Error") {
             show(Notice(id: "transcriber", kind: .error, title: "Transcription stopped with an error",
                         message: String(line.dropFirst(line.hasPrefix("Error: ") ? "Error: ".count : 0))))
@@ -1955,6 +1940,53 @@ final class Store: ObservableObject {
             status = line.hasPrefix("Stopped") ? "Stopped" : "Stopped with an error"
             listening = false
         }
+    }
+
+    /// The lines meetlint-listen prints while it gets the speech model: a notice with the download's progress.
+    /// `preparing`: from the check at launch (see prepareSpeechModel), before any meeting.
+    @discardableResult
+    private func handleModelLine(_ line: String, preparing: Bool) -> Bool {
+        if line.hasPrefix("Downloading the speech recognition model for ") {
+            let locale = line.dropFirst("Downloading the speech recognition model for ".count).prefix { $0 != " " }
+            show(Notice(id: "model", kind: .info, title: "Downloading the speech recognition model (\(locale))",
+                        message: preparing
+                            ? "Only the first time for each language. Meetings can start once it is done."
+                            : "Only the first time for each language. Transcription starts when it is done.",
+                        progress: 0))
+        } else if line.hasPrefix("Downloading: "), let percent = Double(line.dropFirst("Downloading: ".count).prefix { $0.isNumber }),
+                  var notice = notices.first(where: { $0.id == "model" }) {
+            notice.progress = percent / 100
+            show(notice)
+        } else if line.hasPrefix("Installed the speech recognition model") {
+            dismiss("model")
+        } else if line.hasPrefix("Error: could not download the speech recognition model") {
+            dismiss("model")
+            let detail = line.dropFirst("Error: ".count)
+            show(Notice(id: "transcriber", kind: .error, title: "Could not download the speech recognition model",
+                        message: detail.contains("did not offer a download") ? String(detail)
+                            : "Check the network connection, then quit and start Meetlint again. (\(detail))"))
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /// At launch: get the speech model for the meetings' language ready, so that the first meeting starts at once.
+    /// meetlint-listen prints nothing when it is there already; a download shows as a notice with its progress.
+    func prepareSpeechModel() {
+        let path = options.bin + "/meetlint-listen"
+        guard FileManager.default.isExecutableFile(atPath: path), !transcriberRunning() else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = ["--install-model", "--locale", options.locale ?? meetingLanguage.locale]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = out
+        readLines(out) { line in
+            if line.hasPrefix("Error") && !line.hasPrefix("Error: could not download") { return }   // shown when a meeting starts
+            Store.shared.handleModelLine(line, preparing: true)
+        }
+        try? process.run()
     }
 
     func copy(_ card: Card) {
@@ -2440,13 +2472,18 @@ struct Prep {
 struct ContentView: View {
     @EnvironmentObject var store: Store
 
+    /// While the repositories are chosen, only what Meetlint gets ready at launch: the skills and the speech model.
+    var shownNotices: [Notice] {
+        store.choosing ? store.notices.filter { ["install", "model", "transcriber"].contains($0.id) } : store.notices
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
-            if !store.notices.isEmpty && !store.choosing {
+            if !shownNotices.isEmpty {
                 VStack(spacing: 8) {
-                    ForEach(store.notices) { notice in
+                    ForEach(shownNotices) { notice in
                         NoticeView(notice: notice)
                     }
                 }
@@ -3577,6 +3614,107 @@ struct MarkdownView: View {
     }
 }
 
+// MARK: - Meetlint.app
+
+/// What Meetlint.app brings with it and sets up at launch. Nothing of this applies to the bare binary that
+/// make install puts among the skills.
+enum AppBundle {
+    /// Meetlint.app's Contents, when running from it.
+    static let contents: URL? = {
+        let bundle = Bundle.main.bundleURL
+        guard bundle.pathExtension == "app" else { return nil }
+        return bundle.appendingPathComponent("Contents")
+    }()
+
+    static let skillsDirectory = NSHomeDirectory() + "/.claude/skills"
+
+    /// An app started from Finder gets PATH=/usr/bin:/bin:/usr/sbin:/sbin. Take the login shell's instead, so that
+    /// claude, the MCP servers it starts (npx, uvx, …) and follow.sh find what they would in a terminal.
+    static func adoptLoginShellPath() {
+        guard ProcessInfo.processInfo.environment["TERM_PROGRAM"] == nil else { return }   // started from a terminal
+        let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: shell)
+        // -i too: many people set PATH up in .zshrc. The markers keep out whatever the startup files print.
+        process.arguments = ["-i", "-l", "-c", "printf '\\n__PATH__%s__PATH__\\n' \"$PATH\""]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        guard (try? process.run()) != nil else { return }
+        if done.wait(timeout: .now() + 5) == .timedOut {
+            process.terminate()
+            return
+        }
+        let output = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        guard let start = output.range(of: "__PATH__"), let end = output.range(of: "__PATH__", range: start.upperBound..<output.endIndex)
+        else { return }
+        var dirs: [String] = []
+        let found = String(output[start.upperBound..<end.lowerBound]).split(separator: ":").map(String.init)
+        let current = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        for dir in found + current + [NSHomeDirectory() + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+            where !dir.isEmpty && !dirs.contains(dir) { dirs.append(dir) }
+        setenv("PATH", dirs.joined(separator: ":"), 1)
+    }
+
+    /// Puts the skills it carries (with meetlint-listen in meetlint-listen/bin) into ~/.claude/skills, once for each
+    /// version, so that Claude Code has /meetlint-listen, /meetlint-issues and /meetlint-recap and the window has its
+    /// transcriber. Returns what went wrong, if anything.
+    static func installSkills() -> String? {
+        guard let contents else { return nil }
+        let fm = FileManager.default
+        let source = contents.appendingPathComponent("Resources/skills")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
+        let marker = skillsDirectory + "/meetlint-listen/.meetlint-version"
+        let transcriber = skillsDirectory + "/meetlint-listen/bin/meetlint-listen"
+        if (try? String(contentsOfFile: marker, encoding: .utf8)) == version, fm.isExecutableFile(atPath: transcriber),
+           !version.hasSuffix("-dirty") {
+            return nil
+        }
+        do {
+            try fm.createDirectory(atPath: skillsDirectory, withIntermediateDirectories: true)
+            for name in try fm.contentsOfDirectory(atPath: source.path) where !name.hasPrefix(".") {
+                let target = URL(fileURLWithPath: skillsDirectory).appendingPathComponent(name)
+                if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+                try fm.copyItem(at: source.appendingPathComponent(name), to: target)
+            }
+            try fm.createDirectory(atPath: skillsDirectory + "/meetlint-listen/bin", withIntermediateDirectories: true)
+            try fm.copyItem(at: contents.appendingPathComponent("MacOS/meetlint-listen"), to: URL(fileURLWithPath: transcriber))
+            try version.write(toFile: marker, atomically: true, encoding: .utf8)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    // The status line indicator (🔴 REC in Claude Code's status line while a meeting is transcribed), only when asked for.
+    static let statusLineCommand = "~/.claude/skills/meetlint-listen/bin/statusline.sh"
+
+    static var statusLineShown: Bool {
+        guard let data = FileManager.default.contents(atPath: NSHomeDirectory() + "/.claude/settings.json"),
+              let settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let statusLine = settings["statusLine"] as? [String: Any] else { return false }
+        return statusLine["command"] as? String == statusLineCommand
+    }
+
+    /// Adds or removes the indicator with statusline-settings.py (which keeps a status line that was there, and backs
+    /// settings.json up). Returns its output.
+    static func setStatusLine(_ shown: Bool) -> String {
+        guard let script = contents?.appendingPathComponent("Resources/statusline-settings.py").path else { return "" }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = [script, shown ? "add" : "remove"]
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = out
+        do { try process.run() } catch { return error.localizedDescription }
+        process.waitUntilExit()
+        return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -3588,9 +3726,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        var problem: String?
+        if AppBundle.contents != nil {
+            AppBundle.adoptLoginShellPath()
+            problem = AppBundle.installSkills()
+        }
         Task { @MainActor in
             Store.shared.start()
             Store.shared.applyWindowLevel()
+            if let problem {
+                Store.shared.show(Notice(id: "install", kind: .error, title: "Could not add the skills to Claude Code",
+                                         message: "Meetlint copies them into ~/.claude/skills. (\(problem))"))
+            }
+            if !options.sample && options.replay == nil { Store.shared.prepareSpeechModel() }
+        }
+    }
+
+    /// The window was named meeting-panel before (bundle identifier io.github.pppp606.meetlint.meeting-panel): keep the
+    /// recent repositories, the services and the language it remembered, once.
+    static func adoptOldSettings() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: "adoptedOldSettings") else { return }
+        defaults.set(true, forKey: "adoptedOldSettings")
+        for domain in ["io.github.pppp606.meetlint.meeting-panel", "meeting-panel"] {
+            for (key, value) in defaults.persistentDomain(forName: domain) ?? [:]
+                where !key.hasPrefix("NSWindow Frame") && defaults.object(forKey: key) == nil {
+                defaults.set(value, forKey: key)
+            }
         }
     }
 
@@ -3604,6 +3766,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// Settings (⌘,): what meetings are spoken in. Most people never change it: it follows the Mac's language.
 struct SettingsView: View {
     @EnvironmentObject var store: Store
+    @State private var statusLine = AppBundle.statusLineShown
+    @State private var statusLineOutput = ""
 
     var body: some View {
         Form {
@@ -3618,6 +3782,21 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if AppBundle.contents != nil {
+                Divider().padding(.vertical, 6)
+                Toggle("Show 🔴 REC in Claude Code's status line", isOn: Binding(
+                    get: { statusLine },
+                    set: { shown in
+                        statusLineOutput = AppBundle.setStatusLine(shown)
+                        statusLine = AppBundle.statusLineShown
+                    }))
+                Text(statusLineOutput.isEmpty
+                     ? "While a meeting is transcribed, so that you know from any Claude Code session. A status line you have stays, after it. Changes ~/.claude/settings.json (backed up first)."
+                     : statusLineOutput.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(20)
         .frame(width: 420)
@@ -3659,7 +3838,12 @@ struct SettingsView: View {
 @main
 struct MeetingPanelApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var store = Store.shared
+    @StateObject private var store: Store
+
+    init() {
+        AppDelegate.adoptOldSettings()   // before Store reads them
+        _store = StateObject(wrappedValue: Store.shared)
+    }
 
     var body: some Scene {
         Window("Meetlint", id: "main") {

@@ -2,7 +2,7 @@ SKILLS_DIR := $(HOME)/.claude/skills
 # make install STATUSLINE=no leaves ~/.claude/settings.json alone.
 STATUSLINE ?= yes
 
-.PHONY: build install uninstall dist
+.PHONY: build install uninstall app dist
 
 build: build/meetlint-listen build/meetlint
 
@@ -21,7 +21,13 @@ build/meetlint: Sources/meetlint.swift scripts/info-plist.sh
 install: build
 	SKILLS_DIR=$(SKILLS_DIR) STATUSLINE=$(STATUSLINE) ./install.sh
 
-# A release to hand out: dist/meetlint-<version>.zip for Apple silicon, signed and notarized when it can be (see scripts/dist.sh).
+# build/Meetlint.app, signed ad hoc, to try the app out: open build/Meetlint.app (see scripts/app.sh).
+app:
+	scripts/app.sh build "$$(git describe --tags --always --dirty 2>/dev/null || echo dev)"
+	codesign --force --sign - --identifier "$$(scripts/bundle-id.sh meetlint-listen)" build/Meetlint.app/Contents/MacOS/meetlint-listen
+	codesign --force --sign - build/Meetlint.app
+
+# A release to hand out: dist/Meetlint.dmg for Apple silicon, signed and notarized when it can be (see scripts/dist.sh).
 dist:
 	scripts/dist.sh
 

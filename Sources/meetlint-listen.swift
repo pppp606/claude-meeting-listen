@@ -4,6 +4,7 @@
 // Audio is not saved by default. Only finalized utterances are appended to a file, with timestamps.
 // Usage: meetlint-listen [--out <file>] [--locale <id>] [--seconds <n>] [--no-mic] [--no-echo-cancellation]
 //                       [--volatile] [--volatile-log] [--save-audio <file.caf>]
+//        meetlint-listen --install-model [--locale <id>]
 //        meetlint-listen --release-models
 // --locale: language to transcribe, as a locale identifier (default: ja-JP if the Mac's language is Japanese, en-US otherwise).
 // --no-mic: transcribe only what plays on the Mac.
@@ -11,6 +12,8 @@
 //   picks up the other participants.
 // --volatile: print in-progress results. --volatile-log: also record them in the output file ("final": false).
 // --save-audio: also save the captured audio (as converted for recognition). The microphone goes to <file>-mic.caf.
+// --install-model: only get the speech model for the language ready (downloading it if it is not on this Mac), and end.
+//   Prints nothing when it is ready already. Meetlint runs this at launch, so that the first meeting starts at once.
 // --release-models: give back every speech model this tool has reserved, and end. macOS removes a model nobody
 //   reserves when it needs the space; the next start reserves its language again (and downloads it if it is gone).
 // MEETLINT_FAKE_MODEL_DOWNLOAD=1 (or =fail): before the real check, print the lines of a model download that takes
@@ -381,7 +384,7 @@ func installModel(for module: SpeechTranscriber, locale: Locale, localeID: Strin
 struct MeetingListen {
     static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
-        let knownFlags: Set<String> = ["--volatile", "--volatile-log", "--no-mic", "--no-echo-cancellation", "--release-models"]
+        let knownFlags: Set<String> = ["--volatile", "--volatile-log", "--no-mic", "--no-echo-cancellation", "--release-models", "--install-model"]
         var options: [String: String] = [:]
         var flags: Set<String> = []
         var iterator = CommandLine.arguments.dropFirst().makeIterator()
@@ -411,6 +414,7 @@ struct MeetingListen {
         do {
             let probe = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
             try await installModel(for: probe, locale: locale, localeID: localeID, stop: stop)
+            if flags.contains("install-model") { exit(0) }
             guard let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probe]) else {
                 fail("cannot determine the audio format the recognizer accepts")
             }
