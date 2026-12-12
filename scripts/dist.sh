@@ -11,6 +11,7 @@
 set -e
 cd "$(dirname "$0")/.."
 VERSION=${VERSION:-$(git describe --tags --always --dirty)}
+VERSION=${VERSION#v}   # the tag v0.1.0 is version 0.1.0
 OUT=dist/Meetlint-$VERSION
 DMG=dist/Meetlint.dmg
 NOTARY_PROFILE=${NOTARY_PROFILE:-meetlint}
