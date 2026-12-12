@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Meetlint's icon: Claude Code's prompt, listening. scripts/app-icon.sh makes assets/AppIcon.icns from it. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2f3a"/>
+      <stop offset="1" stop-color="#14161c"/>
+    </linearGradient>
+    <linearGradient id="orange" gradientUnits="userSpaceOnUse" x1="0" y1="300" x2="0" y2="720">
+      <stop offset="0" stop-color="#ffb340"/>
+      <stop offset="1" stop-color="#ff8a00"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.35"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
+  <rect x="101" y="101" width="822" height="822" rx="184" fill="none" stroke="#fff" stroke-opacity="0.08" stroke-width="2"/>
+  <g fill="none" stroke="url(#orange)" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M260 380l130 132-130 132" stroke-width="58"/>
+    <path d="M430 650h170" stroke-width="58"/>
+    <path d="M660 400a160 160 0 0 1 0 224M730 340a250 250 0 0 1 0 344" stroke-width="40" opacity="0.85"/>
+  </g>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#gloss)" opacity="0.45"/>
+</svg>
