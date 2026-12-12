@@ -2,14 +2,19 @@
 // and transcribes both in real time with Apple's on-device speech recognition.
 // The two are recognized separately: lines are labeled "others" (what plays on the Mac) and "me" (the microphone).
 // Audio is not saved by default. Only finalized utterances are appended to a file, with timestamps.
-// Usage: meeting-listen [--out <file>] [--locale <id>] [--seconds <n>] [--no-mic] [--no-echo-cancellation]
+// Usage: meetlint-listen [--out <file>] [--locale <id>] [--seconds <n>] [--no-mic] [--no-echo-cancellation]
 //                       [--volatile] [--volatile-log] [--save-audio <file.caf>]
+//        meetlint-listen --release-models
 // --locale: language to transcribe, as a locale identifier (default: ja-JP if the Mac's language is Japanese, en-US otherwise).
 // --no-mic: transcribe only what plays on the Mac.
 // --no-echo-cancellation: read the microphone without voice processing. With speakers, the microphone then also
 //   picks up the other participants.
 // --volatile: print in-progress results. --volatile-log: also record them in the output file ("final": false).
 // --save-audio: also save the captured audio (as converted for recognition). The microphone goes to <file>-mic.caf.
+// --release-models: give back every speech model this tool has reserved, and end. macOS removes a model nobody
+//   reserves when it needs the space; the next start reserves its language again (and downloads it if it is gone).
+// MEETLINT_FAKE_MODEL_DOWNLOAD=1 (or =fail): before the real check, print the lines of a model download that takes
+//   about ten seconds (or fails halfway), to see how the panel shows it. Nothing is downloaded.
 // Stop with Ctrl+C. The first run asks for the "System Audio Recording" and "Microphone" permissions.
 import AVFoundation
 import AVFAudio
@@ -37,7 +42,7 @@ final class SystemAudioTap {
     func start(handler: @escaping (AVAudioPCMBuffer) -> Void) {
         // Capture the whole system output mixed down to mono. Playback is left untouched.
         let description = CATapDescription(monoGlobalTapButExcludeProcesses: [])
-        description.name = "meeting-listen"
+        description.name = "meetlint-listen"
         description.isPrivate = true
         description.muteBehavior = .unmuted
         check(AudioHardwareCreateProcessTap(description, &tapID), "create the audio tap")
@@ -53,7 +58,7 @@ final class SystemAudioTap {
         self.format = format
 
         let aggregate: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "meeting-listen-tap",
+            kAudioAggregateDeviceNameKey: "meetlint-listen-tap",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
@@ -62,7 +67,7 @@ final class SystemAudioTap {
         ]
         check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &deviceID), "create the aggregate device")
 
-        let queue = DispatchQueue(label: "meeting-listen.tap")
+        let queue = DispatchQueue(label: "meetlint-listen.tap")
         check(AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, queue) { _, input, _, _, _ in
             guard let source = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil),
                   source.frameLength > 0,
@@ -104,7 +109,7 @@ final class MicrophoneCapture {
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
               let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1)
-        else { throw NSError(domain: "meeting-listen", code: 1, userInfo: [NSLocalizedDescriptionKey: "no input device"]) }
+        else { throw NSError(domain: "meetlint-listen", code: 1, userInfo: [NSLocalizedDescriptionKey: "no input device"]) }
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate * 0.1), format: format) { buffer, _ in
             // Voice processing can deliver several channels. The first one carries the voice.
             guard let source = buffer.floatChannelData?[0], buffer.frameLength > 0,
@@ -273,10 +278,51 @@ func sameLocale(_ a: Locale, _ b: Locale) -> Bool {
     a.identifier(.bcp47) == b.identifier(.bcp47)
 }
 
+let stoppedDownloading = "Stopped while downloading the speech recognition model. macOS may finish the download on its own; if not, it continues on the next start."
+
+/// MEETLINT_FAKE_MODEL_DOWNLOAD: the lines of a download, without one.
+func fakeDownload(localeID: String, failing: Bool, stop: StopSignal) async {
+    stop.onStop {
+        print(stoppedDownloading)
+        exit(0)
+    }
+    print("Downloading the speech recognition model for \(localeID) (first run only) …")
+    for percent in stride(from: 0, through: 100, by: 10) {
+        if failing && percent == 50 {
+            fail("could not download the speech recognition model for \(localeID): a made-up failure (MEETLINT_FAKE_MODEL_DOWNLOAD=fail)")
+        }
+        print("Downloading: \(percent)%")
+        try? await Task.sleep(for: .seconds(1))
+    }
+    print("Installed the speech recognition model for \(localeID)")
+    stop.onStop {
+        print("Stopped before capturing anything.")
+        exit(0)
+    }
+}
+
+/// --release-models: give back every reservation, so that macOS may remove the models.
+func releaseModels() async -> Never {
+    let reserved = await AssetInventory.reservedLocales
+    if reserved.isEmpty {
+        print("No speech models are reserved by this tool.")
+        exit(0)
+    }
+    for locale in reserved {
+        let released = await AssetInventory.release(reservedLocale: locale)
+        print("\(released ? "Released" : "Could not release") the speech model for \(locale.identifier(.bcp47))")
+    }
+    print("macOS removes them when it needs the space. The next start reserves its language again.")
+    exit(0)
+}
+
 /// The transcription model is not the one System Settings installs for dictation.
 /// It can only be installed through AssetInventory, so download it here on first use.
 /// Decide only from the status: SpeechTranscriber.installedLocales can list a locale whose model is gone.
 func installModel(for module: SpeechTranscriber, locale: Locale, localeID: String, stop: StopSignal) async throws {
+    if let fake = ProcessInfo.processInfo.environment["MEETLINT_FAKE_MODEL_DOWNLOAD"], !fake.isEmpty {
+        await fakeDownload(localeID: localeID, failing: fake == "fail", stop: stop)
+    }
     if await AssetInventory.status(forModules: [module]) == .installed { return }
     var request = try await AssetInventory.assetInstallationRequest(supporting: [module])
     if request == nil, await AssetInventory.status(forModules: [module]) != .installed {
@@ -307,11 +353,11 @@ func installModel(for module: SpeechTranscriber, locale: Locale, localeID: Strin
         // Ctrl+C during the download: cancel it and end.
         progress.cancel()
         download.cancel()
-        print("Stopped while downloading the speech recognition model. It downloads again on the next start.")
+        print(stoppedDownloading)
         exit(0)
     }
     let report = Task {
-        var last = -1
+        var last = -10   // so that 0% is printed too
         while !Task.isCancelled {
             let percent = Int(progress.fractionCompleted * 100)
             if percent / 10 != last / 10 { print("Downloading: \(percent)%"); last = percent }
@@ -335,7 +381,7 @@ func installModel(for module: SpeechTranscriber, locale: Locale, localeID: Strin
 struct MeetingListen {
     static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
-        let knownFlags: Set<String> = ["--volatile", "--volatile-log", "--no-mic", "--no-echo-cancellation"]
+        let knownFlags: Set<String> = ["--volatile", "--volatile-log", "--no-mic", "--no-echo-cancellation", "--release-models"]
         var options: [String: String] = [:]
         var flags: Set<String> = []
         var iterator = CommandLine.arguments.dropFirst().makeIterator()
@@ -344,6 +390,7 @@ struct MeetingListen {
                 options[String(argument.dropFirst(2))] = value
             } else { fail("unknown argument: \(argument)") }
         }
+        if flags.contains("release-models") { await releaseModels() }
         let stamp = DateFormatter()
         stamp.dateFormat = "yyyyMMdd-HHmmss"
         let outPath = options["out"] ?? "transcripts/\(stamp.string(from: Date())).jsonl"

@@ -20,8 +20,8 @@ fi
 
 rm -rf "$OUT" "dist/$NAME.zip"
 mkdir -p "$OUT/build" "$OUT/scripts"
-for b in meeting-listen meeting-panel; do
-  if [ "$b" = meeting-panel ]; then   # named Meetlint in the menu bar and the About window
+for b in meetlint-listen meetlint; do
+  if [ "$b" = meetlint ]; then   # named Meetlint in the menu bar and the About window
     scripts/info-plist.sh "$b" "$VERSION" "dist/$b-Info.plist"
     PLIST="-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker dist/$b-Info.plist"
   else
@@ -31,7 +31,7 @@ for b in meeting-listen meeting-panel; do
   swiftc -O -parse-as-library -target arm64-apple-macos26.0 "Sources/$b.swift" -o "$OUT/build/$b" $PLIST
   if [ -n "$SIGN_IDENTITY" ]; then
     codesign --force --options runtime --timestamp --entitlements scripts/entitlements.plist \
-      --identifier "io.github.pppp606.meetlint.$b" --sign "$SIGN_IDENTITY" "$OUT/build/$b"
+      --identifier "$(scripts/bundle-id.sh "$b")" --sign "$SIGN_IDENTITY" "$OUT/build/$b"
   fi
 done
 cp -R skills install.sh README.md "$OUT/"

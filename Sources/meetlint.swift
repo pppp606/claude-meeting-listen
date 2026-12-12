@@ -1,4 +1,4 @@
-// meeting-panel: a small window that shows what Claude finds out during a meeting.
+// Meetlint: a small window that shows what Claude finds out during a meeting.
 //
 // It first asks which repositories Claude may read (the current directory if it is a git repository, and
 // recently used ones, are offered). Then it starts the transcriber (start.sh) if it is not running, reads the
@@ -7,7 +7,7 @@
 // chosen repository alike with --add-dir; their CLAUDE.md files are read too.
 // The answers are shown as cards, newest first, each with a button to copy it and a button to look further into it.
 //
-// Usage: meeting-panel [--repo <dir>] [--model <model>] [--language <language>] [--locale <locale>]
+// Usage: meetlint [--repo <dir>] [--model <model>] [--language <language>] [--locale <locale>]
 //                      [--interval <seconds>] [--trigger <regex>] [--triage-model <model>] [--no-triage]
 //                      [--replay <file> [--replay-interval <seconds>]] [--sample]
 //   --repo        A repository to investigate; repeat for several. Given, the window starts listening right away
@@ -58,8 +58,8 @@ struct Options {
     var suggestions = true
     var suggestModel = "sonnet"
     var topic = ""
-    var bin = ProcessInfo.processInfo.environment["MEETING_LISTEN_BIN"]
-        ?? (NSHomeDirectory() + "/.claude/skills/meeting-listen/bin")
+    var bin = ProcessInfo.processInfo.environment["MEETLINT_BIN"]
+        ?? (NSHomeDirectory() + "/.claude/skills/meetlint-listen/bin")
 
     static func parse(_ arguments: [String]) -> Options {
         var options = Options()
@@ -94,8 +94,8 @@ struct Options {
 }
 
 /// Where the investigating claude works, so that no repository is special: all are given with --add-dir.
-let panelDirectory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
-    ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/panel"
+let panelDirectory = (ProcessInfo.processInfo.environment["MEETLINT_DIR"]
+    ?? (NSHomeDirectory() + "/.local/share/meetlint")) + "/panel"
 
 func normalizedPath(_ path: String) -> String {
     URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path
@@ -188,7 +188,7 @@ func runScript(_ name: String, _ arguments: [String] = [], wait: Bool) -> String
 func transcriberRunning() -> Bool {
     let pgrep = Process()
     pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-    pgrep.arguments = ["-x", "meeting-listen"]
+    pgrep.arguments = ["-x", "meetlint-listen"]
     pgrep.standardOutput = FileHandle.nullDevice
     try? pgrep.run()
     pgrep.waitUntilExit()
@@ -621,7 +621,7 @@ struct Notice: Identifiable {
     var action: (label: String, url: URL)?
 }
 
-/// The app the transcriber's permissions belong to: macOS asks about the terminal meeting-panel was started from.
+/// The app the transcriber's permissions belong to: macOS asks about the terminal Meetlint was started from.
 let launchingApp: String = {
     switch ProcessInfo.processInfo.environment["TERM_PROGRAM"] {
     case "Apple_Terminal"?: return "Terminal"
@@ -630,7 +630,7 @@ let launchingApp: String = {
     case "ghostty"?: return "Ghostty"
     case "WarpTerminal"?: return "Warp"
     case let name? where !name.isEmpty: return name
-    default: return "the app you started meeting-panel from"
+    default: return "the app you started Meetlint from"
     }
 }()
 
@@ -896,8 +896,8 @@ final class Store: ObservableObject {
         usage[role, default: Usage()].add(used)
     }
     private var triageUsageOffset: UInt64 = 0
-    static let triageUsage = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
-        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/triage.usage"
+    static let triageUsage = (ProcessInfo.processInfo.environment["MEETLINT_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meetlint")) + "/triage.usage"
     /// follow.sh appends a line for every triage reply: epoch, input, cache write, cache read, output tokens, cost.
     private func readTriageUsage() {
         guard let handle = FileHandle(forReadingAtPath: Store.triageUsage) else { return }
@@ -972,8 +972,8 @@ final class Store: ObservableObject {
     private var transcriberStoppedAt: Date?
     /// When this meeting's window started listening; names the file it is saved to.
     private var sessionStarted = Date()
-    nonisolated static let sessionsDirectory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
-        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/panel-sessions"
+    nonisolated static let sessionsDirectory = (ProcessInfo.processInfo.environment["MEETLINT_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meetlint")) + "/panel-sessions"
     // Summaries: what was said since the last one, read from current.log (or the replay), and where reading got to.
     private var summaryText = ""
     private var summarySince: Date?
@@ -982,15 +982,15 @@ final class Store: ObservableObject {
     private var logOffset: UInt64 = 0
     private var logRemainder = ""
     private var logTimer: Timer?
-    nonisolated static let transcriptsDirectory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
-        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/transcripts"
+    nonisolated static let transcriptsDirectory = (ProcessInfo.processInfo.environment["MEETLINT_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meetlint")) + "/transcripts"
     /// The transcriber's full transcripts (JSONL) this meeting was heard in: a new one each time the window starts the
     /// transcriber, so stopping and listening again can add one, and one started elsewhere may hold other meetings too.
     var transcriptFiles: [String] = []
-    static let reviewLog = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
-        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/review.log"
-    static let currentLog = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
-        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/current.log"
+    static let reviewLog = (ProcessInfo.processInfo.environment["MEETLINT_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meetlint")) + "/review.log"
+    static let currentLog = (ProcessInfo.processInfo.environment["MEETLINT_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meetlint")) + "/current.log"
     private var pending: [String] = []
     private var pendingCheck = false   // follow.sh said "@check": the batch being collected goes to the reviewer
     // The reviewer: one claude, cleared after every reply. Lines to check that arrive while it works wait in checkLines.
@@ -1375,7 +1375,7 @@ final class Store: ObservableObject {
         guard error.isEmpty else {
             status = "Not listening"
             if error.contains("cannot run start.sh") {
-                show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
+                show(Notice(id: "install", kind: .error, title: "meetlint-listen is not installed",
                             message: "Run install.sh from a Meetlint release, or make install in the repository. (\(options.bin) has no start.sh.)"))
             } else {
                 show(Notice(id: "transcriber", kind: .error, title: "Could not start transcribing", message: error))
@@ -1408,7 +1408,7 @@ final class Store: ObservableObject {
             startReadingLog()
         } catch {
             status = "Not listening"
-            show(Notice(id: "install", kind: .error, title: "meeting-listen is not installed",
+            show(Notice(id: "install", kind: .error, title: "meetlint-listen is not installed",
                         message: "Run install.sh from a Meetlint release, or make install in the repository. (\(error.localizedDescription))"))
         }
     }
@@ -1889,7 +1889,7 @@ final class Store: ObservableObject {
     func saveSession() {
         guard !options.sample, !cards.isEmpty || prep?.state == .done, var data = sessionJSON() else { return }
         try? FileManager.default.createDirectory(atPath: Store.sessionsDirectory, withIntermediateDirectories: true)
-        // /meeting-recap records work done after the meeting in the same file (after-meeting.py, under its lock): keep it.
+        // /meetlint-recap records work done after the meeting in the same file (after-meeting.py, under its lock): keep it.
         let lock = open(sessionFile + ".lock", O_CREAT | O_RDWR, 0o644)
         if lock >= 0 { flock(lock, LOCK_EX) }
         defer {
@@ -1927,25 +1927,25 @@ final class Store: ObservableObject {
             dismiss("model")
         } else if line.hasPrefix("Warning: no Microphone permission") {
             show(Notice(id: "microphone", kind: .warning, title: "Microphone access is off",
-                        message: "Only what plays on the Mac is transcribed, not your own voice. Allow \(launchingApp) under Microphone, then quit and start meeting-panel again.",
+                        message: "Only what plays on the Mac is transcribed, not your own voice. Allow \(launchingApp) under Microphone, then quit and start Meetlint again.",
                         action: ("Open Microphone Settings", microphoneSettings)))
         } else if line.hasPrefix("Warning: cannot read the microphone") {
             show(Notice(id: "microphone", kind: .warning, title: "Cannot read the microphone",
                         message: "Only what plays on the Mac is transcribed. " + line.dropFirst("Warning: ".count)))
         } else if line.hasPrefix("Warning: no sound from the Mac") || line.contains("System Audio Recording permission is missing") {
             show(Notice(id: "systemAudio", kind: .warning, title: "No sound from the Mac",
-                        message: "If the meeting is playing, allow \(launchingApp) under Screen & System Audio Recording (System Audio Recording Only is enough), then quit and start meeting-panel again.",
+                        message: "If the meeting is playing, allow \(launchingApp) under Screen & System Audio Recording (System Audio Recording Only is enough), then quit and start Meetlint again.",
                         action: ("Open Screen & System Audio Recording Settings", systemAudioSettings)))
         } else if line.hasPrefix("Error: SpeechTranscriber does not support the locale") {
             let locale = line.components(separatedBy: " ").last ?? ""
             show(Notice(id: "transcriber", kind: .error, title: "Speech recognition does not support \(locale)",
-                        message: "Start meeting-panel with \u{2011}\u{2011}locale and a supported language, for example \u{2011}\u{2011}locale\u{00A0}en\u{2011}US."))
+                        message: "Start Meetlint with \u{2011}\u{2011}locale and a supported language, for example \u{2011}\u{2011}locale\u{00A0}en\u{2011}US."))
         } else if line.hasPrefix("Error: could not download the speech recognition model") {
             dismiss("model")
             let detail = line.dropFirst("Error: ".count)
             show(Notice(id: "transcriber", kind: .error, title: "Could not download the speech recognition model",
                         message: detail.contains("did not offer a download") ? String(detail)
-                            : "Check the network connection, then quit and start meeting-panel again. " + detail))
+                            : "Check the network connection, then quit and start Meetlint again. " + detail))
         } else if line.hasPrefix("Error") {
             show(Notice(id: "transcriber", kind: .error, title: "Transcription stopped with an error",
                         message: String(line.dropFirst(line.hasPrefix("Error: ") ? "Error: ".count : 0))))
@@ -1968,7 +1968,7 @@ final class Store: ObservableObject {
                 card.state = .failed
                 card.error = "Cannot start claude"
                 show(Notice(id: "claude", kind: .error, title: "Claude Code was not found",
-                            message: "Install Claude Code, or put claude on PATH. meeting-panel also looks in ~/.local/bin, /opt/homebrew/bin and /usr/local/bin."))
+                            message: "Install Claude Code, or put claude on PATH. Meetlint also looks in ~/.local/bin, /opt/homebrew/bin and /usr/local/bin."))
                 return
             }
             started.onEvent = { [weak self, weak started] event in
@@ -2190,7 +2190,7 @@ struct Vocabulary {
     nonisolated(unsafe) private static var loaded: [String: Vocabulary] = [:]
 
     /// The vocabulary of the meeting's language: vocabulary/<ja|en>.txt beside the skill's bin directory, or in
-    /// MEETING_LISTEN_VOCABULARY (a directory like it, or one file for every language).
+    /// MEETLINT_VOCABULARY (a directory like it, or one file for every language).
     static var shared: Vocabulary {
         let code = String((options.locale ?? "ja-JP").lowercased().prefix(2))
         if let vocabulary = loaded[code] { return vocabulary }
@@ -2201,7 +2201,7 @@ struct Vocabulary {
 
     static func load(_ code: String) -> Vocabulary {
         var candidates = [(options.bin as NSString).deletingLastPathComponent + "/vocabulary/\(code).txt"]
-        if let path = ProcessInfo.processInfo.environment["MEETING_LISTEN_VOCABULARY"] {
+        if let path = ProcessInfo.processInfo.environment["MEETLINT_VOCABULARY"] {
             var directory: ObjCBool = false
             let isDirectory = FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
             candidates = [isDirectory ? path + "/\(code).txt" : path]
@@ -2344,8 +2344,8 @@ struct Vocabulary {
 /// the preparation from what it read, kept per repository in terms/<name>-<hash>.txt (one a line, newest last; the
 /// user may edit it). The claudes are told them, and Haiku looks for them misheard in the summaries.
 enum ProjectTerms {
-    static let directory = (ProcessInfo.processInfo.environment["MEETING_LISTEN_DIR"]
-        ?? (NSHomeDirectory() + "/.local/share/meeting-listen")) + "/terms"
+    static let directory = (ProcessInfo.processInfo.environment["MEETLINT_DIR"]
+        ?? (NSHomeDirectory() + "/.local/share/meetlint")) + "/terms"
     static let limit = 100
 
     static func file(_ repository: String) -> String {
@@ -2378,7 +2378,7 @@ enum ProjectTerms {
         var list = load(repository).filter { old in !new.contains { $0.lowercased() == old.lowercased() } } + new
         if list.count > limit { list.removeFirst(list.count - limit) }
         try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-        let header = "# Terms of \(repository), picked up by meeting-panel's preparation. One a line; edit freely.\n"
+        let header = "# Terms of \(repository), picked up by Meetlint's preparation. One a line; edit freely.\n"
         try? (header + list.joined(separator: "\n") + "\n").write(toFile: file(repository), atomically: true, encoding: .utf8)
     }
 
@@ -3581,7 +3581,7 @@ struct MarkdownView: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // The menu bar names the app after the process; the binary keeps its name (meeting-panel) for the scripts.
+        // The menu bar names the app after the process; the binary is named meetlint, in lower case, like a command.
         ProcessInfo.processInfo.processName = "Meetlint"
     }
 

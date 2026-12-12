@@ -18,7 +18,7 @@
 #
 # Each setting is taken from the first of these that is given:
 #   1. --interval / --trigger / --triage-model, --no-triage   what the user asked for when starting the skill
-#   2. MEETING_LISTEN_INTERVAL / MEETING_LISTEN_TRIGGER / MEETING_LISTEN_TRIAGE_MODEL
+#   2. MEETLINT_INTERVAL / MEETLINT_TRIGGER / MEETLINT_TRIAGE_MODEL
 #                                                             the user's standing preference (environment variables;
 #                                                             an empty TRIGGER means no trigger, an empty TRIAGE_MODEL no triage)
 #   3. --default-interval / --default-trigger                 the skill's own default
@@ -32,17 +32,17 @@
 # A batch with nothing but backchannels and fillers ("うん", "はい", "ありがとうございます", "yeah", "ok") is judged NO
 # without asking the model. Words of agreement ("なるほど", "確かに", "そうですね", "right") are not on the list: they can confirm
 # a claim made just before, which the model should see. The list and the minimum length depend on the transcription language, and can be replaced with
-# MEETING_LISTEN_FILLERS (comma-separated) and MEETING_LISTEN_FILLER_MIN_CHARS.
+# MEETLINT_FILLERS (comma-separated) and MEETLINT_FILLER_MIN_CHARS.
 # The triage model is one claude process kept running for the whole meeting and cleared after every answer (see triage_start).
 # Every decision is appended to triage.log, and the tokens each reply used (epoch, input, cache write, cache read, output,
 # cost in dollars at API list prices) to triage.usage.
 #
 # The number of lines read is kept in current.offset, and the number of lines up to which utterances were delivered
 # in current.sent, so a re-armed Monitor resumes where it left off and nothing held back is lost.
-interval="${MEETING_LISTEN_INTERVAL-}"
-trigger="${MEETING_LISTEN_TRIGGER-}"
-trigger_set="${MEETING_LISTEN_TRIGGER+yes}"   # an empty MEETING_LISTEN_TRIGGER means "no trigger"
-triage_model="${MEETING_LISTEN_TRIAGE_MODEL-haiku}"   # an empty MEETING_LISTEN_TRIAGE_MODEL means "no triage"
+interval="${MEETLINT_INTERVAL-}"
+trigger="${MEETLINT_TRIGGER-}"
+trigger_set="${MEETLINT_TRIGGER+yes}"   # an empty MEETLINT_TRIGGER means "no trigger"
+triage_model="${MEETLINT_TRIAGE_MODEL-haiku}"   # an empty MEETLINT_TRIAGE_MODEL means "no triage"
 sources=""
 suggest=""
 explicit_interval=""
@@ -74,7 +74,7 @@ case "$interval" in
 esac
 echo "Delivering every $interval seconds${trigger:+, immediately on a \"me\" utterance matching: $trigger}${triage_model:+, only batches $triage_model judges worth looking into}"
 
-dir="${MEETING_LISTEN_DIR:-$HOME/.local/share/meeting-listen}"
+dir="${MEETLINT_DIR:-$HOME/.local/share/meetlint}"
 log="$dir/current.log"
 state="$dir/current.offset"
 sent_state="$dir/current.sent"
@@ -102,9 +102,9 @@ fillers = {
 min_chars = {"ja": 2, "en": 2}
 locale = sys.argv[2] if len(sys.argv) > 2 else ""
 lang = locale.split("-")[0].split("_")[0].lower()
-words = [w.strip().lower() for w in os.environ.get("MEETING_LISTEN_FILLERS", "").split(",") if w.strip()] or fillers.get(lang, [])
+words = [w.strip().lower() for w in os.environ.get("MEETLINT_FILLERS", "").split(",") if w.strip()] or fillers.get(lang, [])
 words.sort(key=len, reverse=True)
-minimum = int(os.environ.get("MEETING_LISTEN_FILLER_MIN_CHARS") or min_chars.get(lang, 1))
+minimum = int(os.environ.get("MEETLINT_FILLER_MIN_CHARS") or min_chars.get(lang, 1))
 left = 0
 for line in open(sys.argv[1], encoding="utf-8"):
     text = re.sub(r"^\[[a-z]+ [0-9.]+-[0-9.]+ recv [0-9.]+s\] ?", "", line.rstrip("\n")).lower()

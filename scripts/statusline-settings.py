@@ -3,9 +3,13 @@
 
   statusline-settings.py add     run by make install
   statusline-settings.py remove  run by make uninstall
+  statusline-settings.py migrate only move settings from before the rename (run by install.sh even with STATUSLINE=no)
+
+Settings left by an install from before the rename to Meetlint (the meeting-listen skill and MEETING_LISTEN_* variables)
+are moved to the new names first.
 
 add points "statusLine" in ~/.claude/settings.json at statusline.sh. A status line command that was already set
-moves to env.MEETING_LISTEN_STATUSLINE_NEXT, so it keeps showing after the indicator. The statusLine as it was is saved,
+moves to env.MEETLINT_STATUSLINE_NEXT, so it keeps showing after the indicator. The statusLine as it was is saved,
 and remove puts it back. settings.json is backed up before every change.
 """
 import json
@@ -16,10 +20,12 @@ import time
 
 HOME = os.path.expanduser("~")
 SETTINGS = os.environ.get("CLAUDE_SETTINGS", os.path.join(HOME, ".claude", "settings.json"))
-DATA = os.environ.get("MEETING_LISTEN_DIR", os.path.join(HOME, ".local", "share", "meeting-listen"))
+DATA = os.environ.get("MEETLINT_DIR", os.path.join(HOME, ".local", "share", "meetlint"))
 SAVED = os.path.join(DATA, "statusline-original.json")
-COMMAND = "~/.claude/skills/meeting-listen/bin/statusline.sh"
-NEXT = "MEETING_LISTEN_STATUSLINE_NEXT"
+COMMAND = "~/.claude/skills/meetlint-listen/bin/statusline.sh"
+NEXT = "MEETLINT_STATUSLINE_NEXT"
+OLD_COMMAND = "~/.claude/skills/meeting-listen/bin/statusline.sh"
+OLD_PREFIX, PREFIX = "MEETING_LISTEN_", "MEETLINT_"
 REFRESH = 5
 
 
@@ -46,15 +52,37 @@ def save(settings):
     os.replace(tmp, SETTINGS)
 
 
+def migrate(settings):
+    """Moves settings from before the rename to the new names. Returns whether anything changed."""
+    changed = False
+    status_line = settings.get("statusLine")
+    if isinstance(status_line, dict) and status_line.get("command") == OLD_COMMAND:
+        status_line["command"] = COMMAND
+        changed = True
+    env = settings.get("env", {})
+    for key in [k for k in env if k.startswith(OLD_PREFIX)]:
+        new = PREFIX + key[len(OLD_PREFIX):]
+        env.setdefault(new, env[key])
+        del env[key]
+        print(f"statusline: renamed env.{key} to env.{new}")
+        changed = True
+    return changed
+
+
 def is_ours(status_line):
     return isinstance(status_line, dict) and status_line.get("command") == COMMAND
 
 
 def add():
     settings = load()
+    migrated = migrate(settings)
     current = settings.get("statusLine")
     if is_ours(current):
-        print("statusline: already set up")
+        if migrated:
+            save(settings)
+            print("statusline: moved the status line to the Meetlint skill")
+        else:
+            print("statusline: already set up")
         return
     if current is not None and (not isinstance(current, dict) or current.get("type") != "command" or not current.get("command")):
         print(f"statusline: {SETTINGS} has a statusLine that is not a command; not changing it. See the README to set it up by hand.")
@@ -64,25 +92,29 @@ def add():
         json.dump({"statusLine": current, NEXT: settings.get("env", {}).get(NEXT)}, f, indent=2, ensure_ascii=False)
     if current is None:
         settings["statusLine"] = {"type": "command", "command": COMMAND, "refreshInterval": REFRESH}
-        print("statusline: the status line now shows 🔴 REC while meeting-listen is running")
+        print("statusline: the status line now shows 🔴 REC while Meetlint is transcribing")
     else:
         settings.setdefault("env", {})[NEXT] = current["command"]
         updated = dict(current, command=COMMAND)
         updated.setdefault("refreshInterval", REFRESH)
         settings["statusLine"] = updated
-        print(f"statusline: the status line now shows 🔴 REC while meeting-listen is running, followed by your own ({current['command']})")
+        print(f"statusline: the status line now shows 🔴 REC while Meetlint is transcribing, followed by your own ({current['command']})")
     save(settings)
 
 
 def remove():
     settings = load()
+    migrate(settings)
     if not is_ours(settings.get("statusLine")):
-        print("statusline: not set up by meeting-listen; nothing to undo")
+        print("statusline: not set up by Meetlint; nothing to undo")
         return
     original = {"statusLine": None, NEXT: None}
     if os.path.exists(SAVED):
         with open(SAVED, encoding="utf-8") as f:
             original = json.load(f)
+        old_next = OLD_PREFIX + NEXT[len(PREFIX):]
+        if old_next in original:
+            original.setdefault(NEXT, original.pop(old_next))
     elif settings.get("env", {}).get(NEXT):
         # No saved copy: rebuild the previous status line from the command that was moved aside.
         restored = {k: v for k, v in settings["statusLine"].items() if k != "refreshInterval"}
@@ -105,4 +137,4 @@ def remove():
 
 
 if __name__ == "__main__":
-    {"add": add, "remove": remove}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit(__doc__))()
+    {"add": add, "remove": remove, "migrate": lambda: (lambda s: migrate(s) and save(s))(load())}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit(__doc__))()

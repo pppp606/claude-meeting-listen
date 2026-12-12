@@ -1,6 +1,6 @@
 ---
-name: meeting-issues
-description: Transcribes the online meeting playing on this Mac and keeps reading it, collecting things that need follow-up (bugs, action items, agreed changes) as issue drafts. After the meeting, creates GitHub issues only for the drafts the user approves. Use when the user asks you to file issues from a meeting or pick up its action items, or types /meeting-issues.
+name: meetlint-issues
+description: Transcribes the online meeting playing on this Mac and keeps reading it, collecting things that need follow-up (bugs, action items, agreed changes) as issue drafts. After the meeting, creates GitHub issues only for the drafts the user approves. Use when the user asks you to file issues from a meeting or pick up its action items, or types /meetlint-issues.
 ---
 
 # Listen to a meeting and file the issues it calls for
@@ -8,20 +8,20 @@ description: Transcribes the online meeting playing on this Mac and keeps readin
 The audio playing on this Mac (the other participants in a meeting app) and the user's microphone are transcribed on device, and you receive each finalized utterance as it arrives, labeled `others` or `me`.
 During the meeting, **only collect drafts**. Create issues after the user has reviewed and approved the drafts.
 
-The scripts that deliver the transcript are in `~/.claude/skills/meeting-listen/bin/` (shared with the meeting-listen skill; only one of the two can run at a time).
+The scripts that deliver the transcript are in `~/.claude/skills/meetlint-listen/bin/` (shared with the meetlint-listen skill; only one of the two can run at a time).
 
 ## Starting
 
 1. Run `gh repo view --json nameWithOwner` to confirm which repository the issues will go to. If that fails, ask the user.
-2. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash. It keeps running in the background and returns immediately.
+2. Run `~/.claude/skills/meetlint-listen/bin/start.sh` with Bash. It keeps running in the background and returns immediately.
    The transcription language defaults to the Mac's language if it is Japanese, English otherwise. For another, pass a locale: `start.sh --locale ja-JP`.
    If the user does not want their microphone transcribed, pass `--no-mic`.
-3. Read `~/.claude/skills/meeting-listen/bin/follow.sh --default-interval 120 --default-trigger '' --no-triage` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
+3. Read `~/.claude/skills/meetlint-listen/bin/follow.sh --default-interval 120 --default-trigger '' --no-triage` with Monitor. Set `timeout_ms` to 1800000 (the maximum).
    - Utterances are held back and delivered together once per interval, so you run once per batch and not once per utterance.
      `--default-interval 120` is this skill's default, in seconds. Drafts are not urgent, so it is long, and there is no trigger phrase.
-     `--no-triage` turns off the check that meeting-listen uses to skip batches with nothing technical to look up: action items and agreements matter here too.
-   - **The user can choose the interval.** If they gave one when starting this skill (`/meeting-issues 300`, "every five minutes"),
-     add `--interval <seconds>`. Add it only when the user asked: without it, the user's standing setting (`MEETING_LISTEN_INTERVAL`) applies,
+     `--no-triage` turns off the check that meetlint-listen uses to skip batches with nothing technical to look up: action items and agreements matter here too.
+   - **The user can choose the interval.** If they gave one when starting this skill (`/meetlint-issues 300`, "every five minutes"),
+     add `--interval <seconds>`. Add it only when the user asked: without it, the user's standing setting (`MEETLINT_INTERVAL`) applies,
      and then this skill's default.
    - If the user asks to change the interval during the meeting, stop the Monitor with TaskStop and start it again with the new `--interval`. Nothing is lost.
 4. Tell the user in one line that you are listening and that issues will be created only after they confirm them at the end.
@@ -66,8 +66,8 @@ Output nothing for any other utterance.
 
 When the user says to stop, proceed in this order.
 
-1. Run `~/.claude/skills/meeting-listen/bin/stop.sh` and stop the Monitor with TaskStop.
-   Make sure with `pgrep -x meeting-listen` that nothing is left; if something is, run `pkill -KILL -x meeting-listen`.
+1. Run `~/.claude/skills/meetlint-listen/bin/stop.sh` and stop the Monitor with TaskStop.
+   Make sure with `pgrep -x meetlint-listen` that nothing is left; if something is, run `pkill -KILL -x meetlint-listen`.
 2. For each draft, check for an existing issue with the same content: `gh issue list --search "<keywords>" --state all`.
 3. Show the list of drafts, each with its title, body, and any possible duplicates.
 4. Ask the user which ones to create and what to change. Create **only the approved drafts** with `gh issue create`.

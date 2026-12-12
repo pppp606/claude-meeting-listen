@@ -1,6 +1,6 @@
-# Technical terms that speech recognition often gets wrong in English meetings, for meeting-panel.
+# Technical terms that speech recognition often gets wrong in English meetings, for Meetlint.
 # Each line: the right form, a colon, then forms it has been heard as (comma-separated, matched as whole words and
-# regardless of case). When a heard form appears in what was said, meeting-panel asks Claude (Haiku) which ones were
+# regardless of case). When a heard form appears in what was said, Meetlint asks Claude (Haiku) which ones were
 # meant as the term, judging from the context (many heard forms are real words), corrects the summary, and tells the
 # claude that answers what may have been misheard. Avoid heard forms that are common on their own ("slack", "notion"):
 # each match costs a call. Add the ones you see, and send them upstream if they are common.

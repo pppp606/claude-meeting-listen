@@ -2,17 +2,17 @@
 # Status line for Claude Code: shows "🔴 REC 12m · mic+Mac" while the transcriber is running, and nothing otherwise.
 # Whether it is running is decided by the process itself, not by start.sh or stop.sh having been called.
 #
-# To keep a status line you already have, put its command in MEETING_LISTEN_STATUSLINE_NEXT: it gets the same stdin,
+# To keep a status line you already have, put its command in MEETLINT_STATUSLINE_NEXT: it gets the same stdin,
 # and its output follows the recording indicator ("🔴 REC 12m · <your status line>").
 #
 # Claude Code runs this often, so it only calls pgrep and reads a few lines of current.log.
-dir="${MEETING_LISTEN_DIR:-$HOME/.local/share/meeting-listen}"
+dir="${MEETLINT_DIR:-$HOME/.local/share/meetlint}"
 log="$dir/current.log"
 
-input=$(cat)   # session JSON from Claude Code, passed on to MEETING_LISTEN_STATUSLINE_NEXT
+input=$(cat)   # session JSON from Claude Code, passed on to MEETLINT_STATUSLINE_NEXT
 
 rec=""
-if pgrep -x meeting-listen >/dev/null 2>&1; then
+if pgrep -x meetlint-listen >/dev/null 2>&1; then
     rec="🔴 REC"
     # Elapsed time, from the transcript file name (transcripts/YYYYmmdd-HHMMSS.jsonl) in the "Output:" line
     started=$(grep -m 1 '^Output: ' "$log" 2>/dev/null | sed -n 's|.*/\([0-9]\{8\}-[0-9]\{6\}\)\.jsonl.*|\1|p')
@@ -36,8 +36,8 @@ if pgrep -x meeting-listen >/dev/null 2>&1; then
 fi
 
 next=""
-if [ -n "${MEETING_LISTEN_STATUSLINE_NEXT-}" ]; then
-    next=$(printf '%s' "$input" | sh -c "$MEETING_LISTEN_STATUSLINE_NEXT")
+if [ -n "${MEETLINT_STATUSLINE_NEXT-}" ]; then
+    next=$(printf '%s' "$input" | sh -c "$MEETLINT_STATUSLINE_NEXT")
 fi
 
 if [ -n "$rec" ] && [ -n "$next" ]; then

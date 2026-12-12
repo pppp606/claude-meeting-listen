@@ -1,11 +1,11 @@
 ---
-name: meeting-recap
-description: Reads a meeting saved by meeting-panel (its JSON of summaries, answers, suggested questions and follow-up questions) and picks up the work it calls for, checked against the current repository. Use when the user asks what came out of a meeting, wants to pick up tasks or decisions from one, points at a meeting-*.json file, or types /meeting-recap.
+name: meetlint-recap
+description: Reads a meeting saved by Meetlint (its JSON of summaries, answers, suggested questions and follow-up questions) and picks up the work it calls for, checked against the current repository. Use when the user asks what came out of a meeting, wants to pick up tasks or decisions from one, points at a meeting-*.json file, or types /meetlint-recap.
 ---
 
-# Pick up the work from a meeting saved by meeting-panel
+# Pick up the work from a meeting saved by Meetlint
 
-meeting-panel saves every meeting as JSON. This skill reads one, tells the user what came out of it, and turns it into
+Meetlint saves every meeting as JSON. This skill reads one, tells the user what came out of it, and turns it into
 work: tasks, decisions, and questions that are still open. It checks them against the current repository, then does
 what the user chooses. It reads; it changes nothing until the user says what to do.
 
@@ -13,9 +13,9 @@ what the user chooses. It reads; it changes nothing until the user says what to 
 
 Take the first of these that applies:
 
-1. A file the user named (`/meeting-recap 20261210-103000.json`), or "the last meeting", "yesterday's meeting".
-2. The meetings the panel saved, one file per meeting: `ls -t ~/.local/share/meeting-listen/panel-sessions/*.json`
-   (or under `$MEETING_LISTEN_DIR/panel-sessions` when that is set). Prefer the ones whose `repositories` include the
+1. A file the user named (`/meetlint-recap 20261210-103000.json`), or "the last meeting", "yesterday's meeting".
+2. The meetings the panel saved, one file per meeting: `ls -t ~/.local/share/meetlint/panel-sessions/*.json`
+   (or under `$MEETLINT_DIR/panel-sessions` when that is set). Prefer the ones whose `repositories` include the
    current repository, and whose `topic` (what the user said the meeting was about) matches what the user asks for.
 
 If more than one could be meant, list the most recent few with when each started, its repositories and how many entries
@@ -116,7 +116,7 @@ or a decision the user tells you), record it in the meeting's file, one entry ea
 subject starts from it (the panel's preparation reads `afterMeeting`):
 
 ```sh
-python3 ~/.claude/skills/meeting-recap/after-meeting.py <meeting.json> --kind task|research|decision \
+python3 ~/.claude/skills/meetlint-recap/after-meeting.py <meeting.json> --kind task|research|decision \
   --about "<the item, question or answer from the meeting>" --summary "<what was done or found, in a sentence or two>" \
   --evidence "<repository/path:line, commit, PR or URL>" [--evidence …]
 ```

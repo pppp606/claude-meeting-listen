@@ -24,7 +24,7 @@ with open(path + ".lock", "w") as lock:
     with open(path, encoding="utf-8") as f:
         meeting = json.load(f)
     if not isinstance(meeting, dict) or "entries" not in meeting:
-        sys.exit(f"Error: {path} is not a meeting saved by meeting-panel")
+        sys.exit(f"Error: {path} is not a meeting saved by Meetlint")
     entry = {
         "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
         "kind": args.kind,

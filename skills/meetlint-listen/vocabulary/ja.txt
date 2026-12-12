@@ -1,6 +1,6 @@
-# Technical terms that speech recognition often gets wrong in Japanese meetings, for meeting-panel.
+# Technical terms that speech recognition often gets wrong in Japanese meetings, for Meetlint.
 # Each line: the right form, a colon, then forms it has been heard as (comma-separated).
-# When a heard form appears in what was said, meeting-panel asks Claude (Haiku) which ones were meant as the term,
+# When a heard form appears in what was said, Meetlint asks Claude (Haiku) which ones were meant as the term,
 # judging from the context (a heard form can be a real word too), corrects the summary, and tells the claude that
 # answers what may have been misheard. Keep heard forms specific (three characters or more), and never a prefix of the
 # right form; add the ones you see, and send them upstream if they are common.

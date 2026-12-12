@@ -14,14 +14,15 @@ look up technical questions in your repository, or collect the issues the meetin
 - The speech recognition model for the language you transcribe. The default language is the Mac's if it is Japanese (`ja-JP`), English (`en-US`) otherwise.
   This is not the dictation language you add in System Settings, and System Settings cannot install it:
   the tool downloads it on the first run (`Downloading the speech recognition model …`), which needs a network connection.
-  Ctrl+C (or `stop.sh`) during the download cancels it; it starts again on the next run.
+  The model is about 300–400 MB per language and is kept by macOS, shared with other apps, and cannot be deleted by hand.
+  Ctrl+C (or `stop.sh`) during the download stops the tool; macOS may finish the download on its own, and if not, it continues on the next run.
 
 ## Using the tool on its own
 
 ```sh
 make build
-build/meeting-listen                       # writes transcripts/<timestamp>.jsonl; stop with Ctrl+C
-build/meeting-listen --out a.jsonl --seconds 60 --volatile
+build/meetlint-listen                       # writes transcripts/<timestamp>.jsonl; stop with Ctrl+C
+build/meetlint-listen --out a.jsonl --seconds 60 --volatile
 ```
 
 | Argument | Meaning |
@@ -34,6 +35,11 @@ build/meeting-listen --out a.jsonl --seconds 60 --volatile
 | `--volatile` | Print in-progress results |
 | `--volatile-log` | Also record in-progress results in the output file (`"final": false`) |
 | `--save-audio <file.caf>` | Save the captured audio. The microphone goes to `<file>-mic.caf`. Without this, no audio is saved |
+| `--release-models` | Give back every speech model the tool has reserved, and end. macOS removes a model nobody reserves when it needs the space; the next run reserves its language again |
+
+To see how a model download looks without downloading one, start the tool (or the panel) with
+`MEETLINT_FAKE_MODEL_DOWNLOAD=1`: it prints the lines of a ten-second download before starting. With `=fail`, the download fails halfway.
+The tool can reserve at most five languages; `--release-models` frees them when you try other languages.
 
 The microphone is read through Apple's voice processing, which removes what the Mac itself is playing from the microphone signal.
 That keeps the other participants out of the `me` lines when you listen on speakers. If it gets in the way
@@ -50,24 +56,28 @@ Without Xcode, download `meetlint-<version>.zip` from [Releases](https://github.
 and run `./install.sh` in it: the same, with the binaries already built (for Apple silicon, signed and notarized).
 `make dist` builds such a release (see `scripts/dist.sh` for signing and notarizing).
 
+Installed before the rename to Meetlint (the skills `/meeting-listen`, `/meeting-issues` and `/meeting-recap`)? Installing again
+moves `~/.local/share/meeting-listen` to `~/.local/share/meetlint`, removes the old skills, and renames the `MEETING_LISTEN_*`
+settings in `~/.claude/settings.json` to `MEETLINT_*`. Quit the old window first.
+
 Start Claude Code in the repository you want it to work in and type the name of a skill. Tell it to stop when the meeting is over.
-Transcripts stay in `~/.local/share/meeting-listen/transcripts/`.
+Transcripts stay in `~/.local/share/meetlint/transcripts/`.
 
 | Skill | What it does during the meeting | Writes to the outside |
 |---|---|---|
-| `/meeting-listen` | When a question about existing behavior or implementation comes up, investigates the repository unprompted and answers briefly | Never (read-only) |
-| `/meeting-issues` | Collects bugs, action items, and agreed changes as issue drafts | After the meeting, shows the drafts and runs `gh issue create` only for the ones you approve |
+| `/meetlint-listen` | When a question about existing behavior or implementation comes up, investigates the repository unprompted and answers briefly | Never (read-only) |
+| `/meetlint-issues` | Collects bugs, action items, and agreed changes as issue drafts | After the meeting, shows the drafts and runs `gh issue create` only for the ones you approve |
 
 The two skills are examples. They share one transcript stream, so only one can run at a time.
 
-After a meeting shown in meeting-panel (below), `/meeting-recap` reads the JSON it saved (a file you name, a
-saved meeting in this repository from `~/.local/share/meeting-listen/panel-sessions/`, by its topic or the newest) and picks up the
+After a meeting shown in Meetlint (below), `/meetlint-recap` reads the JSON it saved (a file you name, a
+saved meeting in this repository from `~/.local/share/meetlint/panel-sessions/`, by its topic or the newest) and picks up the
 work from the full transcripts it points to (or from its entries alone, if those are not on this Mac): tasks with the words they are based on and the code involved, questions still open, and what was settled. It checks
 them against the repository (do the evidence lines still say that, was it done since), then does what you choose: start on
 one, write the list to a Markdown file, or draft issues and create only the ones you approve. What it then does (an item
 done, research that settles an open question, a decision you tell it) it records in the same JSON under `afterMeeting`
 (`{"at", "kind": "task" | "research" | "decision", "about", "summary", "evidence"}`, written by
-`skills/meeting-recap/after-meeting.py`), and the next meeting's preparation in meeting-panel reads it.
+`skills/meetlint-recap/after-meeting.py`), and the next meeting's preparation in Meetlint reads it.
 
 ## How the transcript reaches Claude Code in real time
 
@@ -77,14 +87,14 @@ together at most once per interval, and Monitor delivers each batch to Claude Co
 Claude Code runs once per notification and, following the skill's instructions, decides whether to do something or nothing.
 
 ```
-meeting app audio → meeting-listen (on-device recognition) → current.log, one line per utterance
+meeting app audio → meetlint-listen (on-device recognition) → current.log, one line per utterance
                                                                ↓ follow.sh delivers them in batches
                                   Claude Code's Monitor ← 1 batch = 1 notification
                                                                ↓
                                   the skill decides: investigate, add a draft, or do nothing
 ```
 
-A skill only needs the three scripts installed in `~/.claude/skills/meeting-listen/bin/`.
+A skill only needs the three scripts installed in `~/.claude/skills/meetlint-listen/bin/`.
 
 | Script | Role | How Claude Code calls it |
 |---|---|---|
@@ -104,8 +114,8 @@ Three settings decide how often Claude Code runs:
   A batch with a `me` utterance matching the trigger is delivered without asking. A batch of nothing but backchannels and fillers
   ("うん", "はい", "ありがとうございます", "yeah", "ok") is judged NO without asking (`filler-only` in the log): what is left after taking them
   and punctuation away must be at least 2 characters. The lists for Japanese and English are in `filler_check` in `follow.sh`;
-  `MEETING_LISTEN_FILLERS` (comma-separated) and `MEETING_LISTEN_FILLER_MIN_CHARS` replace them, for example for another language. If the model fails, times out (20 seconds), or answers anything
-  but YES or NO, the batch is delivered. Each decision and its reason is appended to `~/.local/share/meeting-listen/triage.log`,
+  `MEETLINT_FILLERS` (comma-separated) and `MEETLINT_FILLER_MIN_CHARS` replace them, for example for another language. If the model fails, times out (20 seconds), or answers anything
+  but YES or NO, the batch is delivered. Each decision and its reason is appended to `~/.local/share/meetlint/triage.log`,
   which helps when tuning the criteria (`triage_prompt` in `follow.sh`). Judging takes one to two seconds (the first batch a few more, while the model starts up), which delays delivery by that much.
   If the model process exits or stops answering, a new one is started for the next batch.
   Most of a meeting is small talk and facilitation, so this saves the main session from rereading the whole conversation to reply "nothing to look up".
@@ -114,18 +124,18 @@ Startup messages, warnings, errors, and the final `Stopped.` line are always del
 
 ### Choosing the interval
 
-You do not have to set anything: `/meeting-listen` delivers every 30 seconds with a trigger for lookup phrases and Haiku triage, and `/meeting-issues` every 120 seconds without triage.
+You do not have to set anything: `/meetlint-listen` delivers every 30 seconds with a trigger for lookup phrases and Haiku triage, and `/meetlint-issues` every 120 seconds without triage.
 To choose your own, use either of these. The first one that applies wins.
 
 | How | Example | Applies to |
 |---|---|---|
-| Say it when you start the skill | `/meeting-listen 60`, "listen to the meeting, every two minutes", "listen without triage" | That meeting |
-| Environment variables | `MEETING_LISTEN_INTERVAL=60`, `MEETING_LISTEN_TRIGGER='let me check'`, `MEETING_LISTEN_TRIAGE_MODEL=sonnet` (empty: no triage) | Every meeting, both skills (`/meeting-issues` never triages) |
+| Say it when you start the skill | `/meetlint-listen 60`, "listen to the meeting, every two minutes", "listen without triage" | That meeting |
+| Environment variables | `MEETLINT_INTERVAL=60`, `MEETLINT_TRIGGER='let me check'`, `MEETLINT_TRIAGE_MODEL=sonnet` (empty: no triage) | Every meeting, both skills (`/meetlint-issues` never triages) |
 
 Set the environment variables in your shell profile, or under `env` in `~/.claude/settings.json`:
 
 ```json
-{ "env": { "MEETING_LISTEN_INTERVAL": "60" } }
+{ "env": { "MEETLINT_INTERVAL": "60" } }
 ```
 
 You can also ask Claude Code to change the interval in the middle of a meeting. The first notification of a session
@@ -138,7 +148,7 @@ In a skill of your own, `follow.sh` takes these as options:
 | `--interval <seconds>`, `--trigger <regex>`, `--triage-model <model>`, `--no-triage` | What the user asked for when starting the skill. Overrides the environment variables |
 | `--default-interval <seconds>`, `--default-trigger <regex>` | The skill's own defaults, used when the user set nothing. Without them: 30 seconds, no trigger, triage with haiku |
 
-The triage criteria are meeting-listen's (technical questions to look up). A skill that reacts to anything else should pass `--no-triage`.
+The triage criteria are meetlint-listen's (technical questions to look up). A skill that reacts to anything else should pass `--no-triage`.
 
 These lines arrive:
 
@@ -162,21 +172,21 @@ The transcriber keeps capturing until it is stopped, also after the meeting has 
 `make install` adds this to `~/.claude/settings.json` (after backing it up next to it as `settings.json.<time>.bak`):
 
 ```json
-{ "statusLine": { "type": "command", "command": "~/.claude/skills/meeting-listen/bin/statusline.sh", "refreshInterval": 5 } }
+{ "statusLine": { "type": "command", "command": "~/.claude/skills/meetlint-listen/bin/statusline.sh", "refreshInterval": 5 } }
 ```
 
 While the tool runs, the status line shows `🔴 REC 12m · mic+Mac` (`Mac only` without the microphone); otherwise it shows nothing.
-It is decided by whether the `meeting-listen` process exists, not by which script was run last.
+It is decided by whether the `meetlint-listen` process exists, not by which script was run last.
 Claude Code reruns the command when a reply arrives and, with `refreshInterval`, every that many seconds,
 so starting or stopping shows up within about 5 seconds. Without `refreshInterval`, it changes only with Claude's next reply.
 
-If you already have a `statusLine`, `make install` moves its command to `MEETING_LISTEN_STATUSLINE_NEXT` and points `statusLine` at `statusline.sh`.
+If you already have a `statusLine`, `make install` moves its command to `MEETLINT_STATUSLINE_NEXT` and points `statusLine` at `statusline.sh`.
 That command gets the same input, and its output follows the indicator (`🔴 REC 12m · <your status line>`), or stands alone when not recording:
 
 ```json
 {
-  "env": { "MEETING_LISTEN_STATUSLINE_NEXT": "~/.claude/statusline-command.sh" },
-  "statusLine": { "type": "command", "command": "~/.claude/skills/meeting-listen/bin/statusline.sh", "refreshInterval": 5 }
+  "env": { "MEETLINT_STATUSLINE_NEXT": "~/.claude/statusline-command.sh" },
+  "statusLine": { "type": "command", "command": "~/.claude/skills/meetlint-listen/bin/statusline.sh", "refreshInterval": 5 }
 }
 ```
 
@@ -186,17 +196,17 @@ That command gets the same input, and its output follows the indicator (`🔴 RE
 
 ## Showing the answers in a window instead (prototype)
 
-`meeting-panel` listens to the meeting without a Claude Code session and shows what Claude finds out in a small window
+`meetlint` listens to the meeting without a Claude Code session and shows what Claude finds out in a small window
 (the pin button in its header keeps it in front of other windows):
 
 ```sh
-~/.claude/skills/meeting-listen/bin/meeting-panel
+~/.claude/skills/meetlint-listen/bin/meetlint
 ```
 
 The window first asks which repositories Claude may read: the current directory is filled in if it is a git repository,
 recently used ones are one click away (in the same order each time; checking one does not move it), and **Add Folder…** adds others. Then it starts the transcriber if it is not running,
 reads the batches `follow.sh` delivers (after triage), and hands each one to a `claude -p --model sonnet` process that is
-kept running for the whole meeting. That claude works in a folder of its own (`~/.local/share/meeting-listen/panel`) and is
+kept running for the whole meeting. That claude works in a folder of its own (`~/.local/share/meetlint/panel`) and is
 given every chosen repository alike with `--add-dir`, so no repository comes first; each one's `CLAUDE.md` is read too
 (`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`). Each answer is a card, newest first, with
 **Copy** (the answer as Markdown) and **Ask** (the speech bubble: type a question about the answer, or something else to
@@ -244,14 +254,14 @@ It takes a minute or two; you can start listening meanwhile (what is heard waits
 is still given to both claudes. `--topic <text>` with `--repo` prepares before listening.
 
 The meeting's summaries and answers, with the questions asked about them, are saved as JSON while the window is open, in
-`~/.local/share/meeting-listen/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in). Each entry is `{"type": "summary", "time", "points"}` or
+`~/.local/share/meetlint/panel-sessions/<started>.json` (one file per meeting, rewritten as cards come in). Each entry is `{"type": "summary", "time", "points"}` or
 `{"type": "answer", "time", "utterances": [{"speaker", "text", "line"}], "answer", "followUps": [{"question", "answer"}], "seconds"}`
 (and `"error"` if it failed), or `{"type": "suggestion", "kind", "issue", "question", "evidence", "status", …}` (`kind`
 `carried` for a question still open from an earlier meeting) with the
 same `utterances`, `followUps` and `seconds` (`status` is `open`, `resolved` or `dismissed`), oldest first, under
 `startedAt`, `language` and `locale` (what it was spoken and answered in), `topic` (what the meeting is about, as typed before it), `prepared` (the preparation's `previous` meetings,
 what it `read`, the open questions `resolved` since and its `notes`), `repositories`, `services`, `model`,
-`suggestQuestions`, `afterMeeting` (work recorded by `/meeting-recap`, kept when the window rewrites the file) and `transcripts`: the paths of the transcriber's
+`suggestQuestions`, `afterMeeting` (work recorded by `/meetlint-recap`, kept when the window rewrites the file) and `transcripts`: the paths of the transcriber's
 full transcripts (`transcripts/<started>.jsonl`) the meeting was heard in, on this Mac. Stopping and listening again can
 add one; a transcriber started outside the window may hold other meetings too, so read only from `startedAt` to `savedAt`. Clicking the status at the left of the header ("Listening")
 stops listening (and the transcriber, if the window started it) and keeps the answers. Hovering the stopped status offers
@@ -282,18 +292,18 @@ transcriber if the window started it.
   open **Meetlint → Settings…** (⌘,) and choose 日本語 or English: it sets what is transcribed, what Claude writes in,
   and the technical terms it corrects, from the next meeting on.
 - **Technical terms misheard.** Speech recognition writes "Claude Code" as クロールコード and プルリク as プロディク.
-  `skills/meeting-listen/vocabulary/<ja|en>.txt` list such terms with the forms they are heard as (about 130 for
+  `skills/meetlint-listen/vocabulary/<ja|en>.txt` list such terms with the forms they are heard as (about 130 for
   Japanese meetings, 110 for English ones, as "clog code" and "pool request"; add your own), and the one for the
   meeting's language is used. English forms are matched as whole words, regardless of case. Apple's recognizer cannot be given them (`SpeechTranscriber` ignores contextual strings; in
   a test `DictationTranscriber` used them for one word and recognized the rest worse), so they are used afterwards: when
   a summary, or what it was made from, has a heard form, Haiku judges from the transcript which ones were meant as the
   term, and those are replaced in the summary (the JSON keeps the summary as made under `pointsAsHeard`); and the claudes
   that answer and check are told which terms in their lines may have been misheard. A heard form followed by ー, or
-  inside a Latin word, or already the right form, is left alone. `MEETING_LISTEN_VOCABULARY` points to another directory
+  inside a Latin word, or already the right form, is left alone. `MEETLINT_VOCABULARY` points to another directory
   like it, or to one file for every language.
 - **Project terms.** The preparation also picks up words particular to the project from what it read (names of
   features and screens, internal abbreviations, the services it uses; not people's names), and keeps them per repository
-  in `~/.local/share/meeting-listen/terms/<repository>-<hash>.txt`, one a line, the newest 100 (edit it freely). Both
+  in `~/.local/share/meetlint/terms/<repository>-<hash>.txt`, one a line, the newest 100 (edit it freely). Both
   claudes are told them, and every summary is given to Haiku with them, to find them misheard (only a word that is in
   the transcript is replaced). They grow with each meeting prepared; the JSON has those picked up under `prepared.terms`.
 - `--replay <file>` delivers batches from a file (separated by blank lines) instead of listening, and `--sample` shows made-up cards; both are for trying the window out.
@@ -358,7 +368,7 @@ What Claude may do with them:
 ## Writing your own skill
 
 What Claude Code does with a meeting is decided entirely by the text of the skill. The quickest way is to copy
-`skills/meeting-issues/SKILL.md` and rewrite its "During the meeting" and "Finishing" sections.
+`skills/meetlint-issues/SKILL.md` and rewrite its "During the meeting" and "Finishing" sections.
 Put it at `~/.claude/skills/<name>/SKILL.md` and call it with `/<name>`.
 
 ```markdown
@@ -368,8 +378,8 @@ description: <What it listens for and what it does. What kind of request should 
 ---
 
 ## Starting
-1. Run `~/.claude/skills/meeting-listen/bin/start.sh` with Bash.
-2. Read `~/.claude/skills/meeting-listen/bin/follow.sh --default-interval 30` with Monitor, `timeout_ms` 1800000. Re-arm it with the same command when it expires.
+1. Run `~/.claude/skills/meetlint-listen/bin/start.sh` with Bash.
+2. Read `~/.claude/skills/meetlint-listen/bin/follow.sh --default-interval 30` with Monitor, `timeout_ms` 1800000. Re-arm it with the same command when it expires.
    If the user gave an interval when starting the skill, add `--interval <seconds>`.
 
 ## When utterances arrive
@@ -377,7 +387,7 @@ description: <What it listens for and what it does. What kind of request should 
 <What to do when reacting, and how to tell the user.>
 
 ## Finishing
-When the user says to stop, run `~/.claude/skills/meeting-listen/bin/stop.sh` and stop the Monitor with TaskStop.
+When the user says to stop, run `~/.claude/skills/meetlint-listen/bin/stop.sh` and stop the Monitor with TaskStop.
 <What to do at the end.>
 
 ## Rules
