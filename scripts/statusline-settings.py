@@ -15,7 +15,9 @@ and remove puts it back. settings.json is backed up before every change.
 import json
 import os
 import shutil
+import stat
 import sys
+import tempfile
 import time
 
 HOME = os.path.expanduser("~")
@@ -45,8 +47,11 @@ def save(settings):
         shutil.copy2(SETTINGS, backup)
         print(f"statusline: backed up {SETTINGS} to {backup}")
     os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    tmp = SETTINGS + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    # A temporary file of its own, with the permissions settings.json has (it may hold tokens in env), then renamed.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(SETTINGS), prefix=".settings.json.")
+    if os.path.exists(SETTINGS):
+        os.chmod(tmp, stat.S_IMODE(os.stat(SETTINGS).st_mode))
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2, ensure_ascii=False)
         f.write("\n")
     os.replace(tmp, SETTINGS)

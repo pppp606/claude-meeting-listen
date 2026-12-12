@@ -67,8 +67,8 @@ Output nothing for any other utterance.
 When the user says to stop, proceed in this order.
 
 1. Run `~/.claude/skills/meetlint-listen/bin/stop.sh` and stop the Monitor with TaskStop.
-   Make sure with `pgrep -x meetlint-listen` that nothing is left; if something is, run `pkill -KILL -x meetlint-listen`.
-2. For each draft, check for an existing issue with the same content: `gh issue list --search "<keywords>" --state all`.
+   Make sure with `pgrep -u "$(id -u)" -x meetlint-listen` that nothing is left; if something is, run `pkill -KILL -u "$(id -u)" -x meetlint-listen`.
+2. For each draft, check for an existing issue with the same content: `gh issue list --search '<keywords>' --state all` (single quotes, with `'` written as `'\''`: words from the meeting may hold backticks or `$(…)`).
 3. Show the list of drafts, each with its title, body, and any possible duplicates.
 4. Ask the user which ones to create and what to change. Create **only the approved drafts** with `gh issue create`.
 5. Return the URLs of the created issues. Also list the drafts you did not create, with the reason.

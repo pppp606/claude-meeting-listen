@@ -19,6 +19,7 @@ allowed=no
 old_ifs=$IFS
 IFS=:
 for dir in $MEETING_PANEL_REPOS; do
+    [ -n "$dir" ] || continue   # an empty entry would allow the current directory
     root=$(cd "$dir" 2>/dev/null && pwd -P) || continue
     case "$real/" in "$root"/*) allowed=yes ;; esac
 done
@@ -35,14 +36,25 @@ case "$sub" in
         exit 2
         ;;
 esac
-# Options that write files or start other programs.
+# Options that write files, start other programs, or read outside the repository. git takes any unambiguous
+# abbreviation of a long option (--open for --open-files-in-pager) and bundles short ones (-nO<cmd>), so the long ones
+# are refused by their shortest unambiguous start, and any bundle of short options that contains O.
+# After --, everything is a path or a revision, which cannot do any of this.
 for argument in "$@"; do
     case "$argument" in
-        --output|--output=*|-O*|--open-files-in-pager*|--ext-diff)
+        --) break ;;
+        --ou*|--op*|--ext*|--textc*|--no-i*|--cont*|--exec*|--upload*|--receive*|--git-dir*|--work-tree*)
             echo "Error: $argument is not allowed" >&2
+            exit 2
+            ;;
+        --*) ;;
+        -*O*)
+            echo "Error: $argument is not allowed (-O runs a program or reads a file)" >&2
             exit 2
             ;;
     esac
 done
 
-GIT_OPTIONAL_LOCKS=0 exec git -C "$real" --no-pager "$sub" "$@"
+# No pager, external diff, textconv or fsmonitor, whatever the repository's or the user's git config says.
+GIT_OPTIONAL_LOCKS=0 GIT_PAGER=cat GIT_EXTERNAL_DIFF= GIT_CONFIG_NOSYSTEM=1 exec git -C "$real" --no-pager \
+    -c core.pager=cat -c diff.external= -c core.fsmonitor=false -c diff.textconv= "$sub" "$@"

@@ -19,7 +19,7 @@ args = parser.parse_args()
 path = os.path.abspath(os.path.expanduser(args.file))
 if not os.path.isfile(path):
     sys.exit(f"Error: no such file: {path}")
-with open(path + ".lock", "w") as lock:
+with open(os.open(path + ".lock", os.O_CREAT | os.O_WRONLY, 0o600), "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     with open(path, encoding="utf-8") as f:
         meeting = json.load(f)
@@ -38,8 +38,5 @@ with open(path + ".lock", "w") as lock:
         json.dump(meeting, f, ensure_ascii=False, indent=2, sort_keys=True)
         f.write("\n")
     os.replace(temporary, path)
-try:
-    os.remove(path + ".lock")
-except OSError:
-    pass
+# The lock file stays: removing it would let one writer lock the old file and another a new one.
 print(f"Recorded in {path} ({len(meeting['afterMeeting'])} after the meeting)")

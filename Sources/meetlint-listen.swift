@@ -182,6 +182,8 @@ final class Recognizer: @unchecked Sendable {
             try? FileManager.default.createDirectory(
                 atPath: (audioPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true
             )
+            // Like --out, never overwrites a file already there.
+            guard !FileManager.default.fileExists(atPath: audioPath) else { fail("\(audioPath) exists already") }
             audioFile = try AVAudioFile(
                 forWriting: URL(fileURLWithPath: audioPath), settings: format.settings,
                 commonFormat: format.commonFormat, interleaved: format.isInterleaved
@@ -384,6 +386,7 @@ func installModel(for module: SpeechTranscriber, locale: Locale, localeID: Strin
 struct MeetingListen {
     static func main() async {
         setvbuf(stdout, nil, _IOLBF, 0)
+        umask(0o077)   // transcripts and saved audio are for this user only
         let knownFlags: Set<String> = ["--volatile", "--volatile-log", "--no-mic", "--no-echo-cancellation", "--release-models", "--install-model"]
         var options: [String: String] = [:]
         var flags: Set<String> = []
@@ -422,7 +425,10 @@ struct MeetingListen {
             try? FileManager.default.createDirectory(
                 atPath: (outPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true
             )
-            FileManager.default.createFile(atPath: outPath, contents: nil)
+            // A new file only: --out never overwrites something already there.
+            let created = open(outPath, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+            guard created >= 0 else { fail("cannot create \(outPath) (it may exist already)") }
+            close(created)
             guard let handle = FileHandle(forWritingAtPath: outPath) else { fail("cannot write to \(outPath)") }
             let output = Output(handle: handle)
             let showVolatile = flags.contains("volatile")

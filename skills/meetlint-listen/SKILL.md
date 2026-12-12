@@ -106,6 +106,6 @@ that rereads the whole conversation.
 ## Stopping
 
 When the user says to stop, run `~/.claude/skills/meetlint-listen/bin/stop.sh` and stop the Monitor with TaskStop.
-`stop.sh` waits for the transcriber to exit and terminates it if it does not. Then make sure with `pgrep -x meetlint-listen`
-that nothing is left; if something is, run `pkill -KILL -x meetlint-listen` and tell the user.
+`stop.sh` waits for the transcriber to exit and terminates it if it does not. Then make sure with `pgrep -u "$(id -u)" -x meetlint-listen`
+that nothing is left; if something is, run `pkill -KILL -u "$(id -u)" -x meetlint-listen` and tell the user.
 The transcript stays in `~/.local/share/meetlint/transcripts/` as JSONL. If asked, summarize the key points and action items from it.

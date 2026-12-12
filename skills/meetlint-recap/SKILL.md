@@ -116,10 +116,13 @@ or a decision the user tells you), record it in the meeting's file, one entry ea
 subject starts from it (the panel's preparation reads `afterMeeting`):
 
 ```sh
-python3 ~/.claude/skills/meetlint-recap/after-meeting.py <meeting.json> --kind task|research|decision \
-  --about "<the item, question or answer from the meeting>" --summary "<what was done or found, in a sentence or two>" \
-  --evidence "<repository/path:line, commit, PR or URL>" [--evidence …]
+python3 ~/.claude/skills/meetlint-recap/after-meeting.py '<meeting.json>' --kind task|research|decision \
+  --about '<the item, question or answer from the meeting>' --summary '<what was done or found, in a sentence or two>' \
+  --evidence '<repository/path:line, commit, PR or URL>' [--evidence …]
 ```
+
+Put every value in single quotes, with each `'` in it written as `'\''`. Text from the meeting often has backticks or
+`$(…)`, which double quotes would run as commands.
 
 Use the script, never edit the file yourself: the panel may be rewriting it, and the script keeps the rest as it is.
 Record only what was actually done, found or decided in this session (not plans), in the user's language, and tell the

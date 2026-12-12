@@ -27,14 +27,14 @@ build/meetlint-listen --out a.jsonl --seconds 60 --volatile
 
 | Argument | Meaning |
 |---|---|
-| `--out <file>` | Output file (JSONL). One line per utterance, with `speaker` (`others` or `me`), `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence` |
+| `--out <file>` | Output file (JSONL), which must not exist yet. One line per utterance, with `speaker` (`others` or `me`), `text`, `audioStart`, `audioEnd`, `receivedAt`, and `lowConfidence` |
 | `--locale <id>` | Language to transcribe, as a locale identifier. Default: `ja-JP` if the Mac's language is Japanese, `en-US` otherwise |
 | `--no-mic` | Transcribe only what plays on the Mac, not the microphone |
 | `--no-echo-cancellation` | Read the microphone without voice processing (see below) |
 | `--seconds <n>` | Stop after this many seconds |
 | `--volatile` | Print in-progress results |
 | `--volatile-log` | Also record in-progress results in the output file (`"final": false`) |
-| `--save-audio <file.caf>` | Save the captured audio. The microphone goes to `<file>-mic.caf`. Without this, no audio is saved |
+| `--save-audio <file.caf>` | Save the captured audio. The microphone goes to `<file>-mic.caf`. Neither file may exist yet. Without this, no audio is saved |
 | `--release-models` | Give back every speech model the tool has reserved, and end. macOS removes a model nobody reserves when it needs the space; the next run reserves its language again |
 
 To see how a model download looks without downloading one, start the tool (or the panel) with
@@ -54,12 +54,18 @@ into Applications. It is built for Apple silicon, signed and notarized. Open it 
 At launch it:
 
 - copies its skills (`/meetlint-listen`, `/meetlint-issues`, `/meetlint-recap`) and the transcriber into `~/.claude/skills`,
-  once for each version, so that they are there in Claude Code as well;
+  once for each version (an older Meetlint leaves a newer copy alone), so that they are there in Claude Code as well.
+  The window itself runs the transcriber and scripts inside the app, not those copies;
 - gets the speech model for the meetings' language ready, with the download's progress in the window if it is not on the Mac;
 - takes `PATH` from your login shell, so that claude and the MCP servers it starts find what they find in a terminal.
 
 macOS asks for the microphone and for the sound the Mac plays the first time a meeting starts: allow both for Meetlint.
 The status line indicator (below) is not set up by the app; turn it on under Settings (⌘,) if you want it.
+
+**Updates.** The first time it opens, Meetlint asks whether to check for new versions. If you let it, it asks GitHub once
+a day which release is the latest (only that: nothing about your meetings is sent) and, when there is a newer one, says
+so before your next meeting, with how to update: download the new `Meetlint.dmg` and replace the app, or
+`brew upgrade --cask meetlint`. Turn it off or on under Settings (⌘,).
 
 `make app` builds `build/Meetlint.app` (signed ad hoc) to try it out; `make dist` builds `dist/Meetlint.dmg`, signed and
 notarized when it can be (see `scripts/dist.sh`).
@@ -310,8 +316,9 @@ transcriber if the window started it.
   and the technical terms it corrects, from the next meeting on.
 - **Technical terms misheard.** Speech recognition writes "Claude Code" as クロールコード and プルリク as プロディク.
   `skills/meetlint-listen/vocabulary/<ja|en>.txt` list such terms with the forms they are heard as (about 130 for
-  Japanese meetings, 110 for English ones, as "clog code" and "pool request"; add your own), and the one for the
-  meeting's language is used. English forms are matched as whole words, regardless of case. Apple's recognizer cannot be given them (`SpeechTranscriber` ignores contextual strings; in
+  Japanese meetings, 110 for English ones, as "clog code" and "pool request"), and the one for the meeting's language
+  is used. Add your own in `~/.local/share/meetlint/vocabulary/<ja|en>.txt`, in the same form: they are read as well,
+  and updates leave them alone. English forms are matched as whole words, regardless of case. Apple's recognizer cannot be given them (`SpeechTranscriber` ignores contextual strings; in
   a test `DictationTranscriber` used them for one word and recognized the rest worse), so they are used afterwards: when
   a summary, or what it was made from, has a heard form, Haiku judges from the transcript which ones were meant as the
   term, and those are replaced in the summary (the JSON keeps the summary as made under `pointsAsHeard`); and the claudes
@@ -424,6 +431,13 @@ Points to keep in mind:
 
 - **The meeting transcript is sent to Claude (Anthropic's API).** Speech recognition runs entirely on device, but once Claude Code reads the transcript,
   the full text of every utterance, yours and the other participants', leaves your Mac. That rules it out for some meetings. Decide for each meeting whether it is acceptable.
+  Meetlint itself sends nothing anywhere, apart from asking GitHub for the latest version (Meetlint.app, if you let it).
+- **What the window's Claude may do.** It runs with `--permission-mode dontAsk`, whatever mode your settings choose: it
+  reads only inside the repositories you chose (and the saved meetings), runs only `ls` and `repo-git.sh` (read-only git
+  subcommands, without options that write files or start programs), and uses only the tools of the services you check
+  whose names say they read. Everything else is refused without asking. Allow rules in your own settings still apply,
+  so a broad one (such as `Bash(python3:*)`) would apply to it too.
+- Transcripts, logs and saved meetings in `~/.local/share/meetlint` are readable by your user only.
 - Claude Code runs once per batch of utterances: at most 120 times per hour at the default 30-second interval, plus once for each trigger phrase.
   Delivering every utterance separately (`--interval 0`) means several hundred runs per hour; in the author's meetings (in Japanese)
   the median utterance was about 13 seconds. A longer interval costs less and answers later. Each run also gets more expensive as the

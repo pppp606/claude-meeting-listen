@@ -12,7 +12,7 @@ log="$dir/current.log"
 input=$(cat)   # session JSON from Claude Code, passed on to MEETLINT_STATUSLINE_NEXT
 
 rec=""
-if pgrep -x meetlint-listen >/dev/null 2>&1; then
+if pgrep -u "$(id -u)" -x meetlint-listen >/dev/null 2>&1; then
     rec="🔴 REC"
     # Elapsed time, from the transcript file name (transcripts/YYYYmmdd-HHMMSS.jsonl) in the "Output:" line
     started=$(grep -m 1 '^Output: ' "$log" 2>/dev/null | sed -n 's|.*/\([0-9]\{8\}-[0-9]\{6\}\)\.jsonl.*|\1|p')

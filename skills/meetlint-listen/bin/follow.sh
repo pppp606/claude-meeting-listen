@@ -39,6 +39,7 @@
 #
 # The number of lines read is kept in current.offset, and the number of lines up to which utterances were delivered
 # in current.sent, so a re-armed Monitor resumes where it left off and nothing held back is lost.
+umask 077   # what it writes (offsets, triage log) holds what the meeting says
 interval="${MEETLINT_INTERVAL-}"
 trigger="${MEETLINT_TRIGGER-}"
 trigger_set="${MEETLINT_TRIGGER+yes}"   # an empty MEETLINT_TRIGGER means "no trigger"
@@ -83,6 +84,7 @@ triage_usage="$dir/triage.usage"
 context_seconds=180   # how far back the utterances given to the triage model (and delivered with a YES) go
 triage_timeout=20
 read_lines=$(cat "$state" 2>/dev/null || echo 0)
+case "$read_lines" in ''|*[!0-9]*) read_lines=0 ;; esac
 sent=$(cat "$sent_state" 2>/dev/null || echo "$read_lines")
 case "$sent" in ''|*[!0-9]*) sent=$read_lines ;; esac
 [ "$sent" -gt "$read_lines" ] && sent=$read_lines

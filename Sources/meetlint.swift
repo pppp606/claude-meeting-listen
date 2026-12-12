@@ -58,7 +58,10 @@ struct Options {
     var suggestions = true
     var suggestModel = "sonnet"
     var topic = ""
-    var bin = ProcessInfo.processInfo.environment["MEETLINT_BIN"]
+    /// Meetlint.app runs the scripts in its own bundle (and start.sh the transcriber beside the app, MEETLINT_LISTEN),
+    /// never copies a user could change: they would run with the app's microphone and audio permissions.
+    var bin = AppBundle.contents.map { $0.path + "/Resources/skills/meetlint-listen/bin" }
+        ?? ProcessInfo.processInfo.environment["MEETLINT_BIN"]
         ?? (NSHomeDirectory() + "/.claude/skills/meetlint-listen/bin")
 
     static func parse(_ arguments: [String]) -> Options {
@@ -426,7 +429,10 @@ final class Investigator {
     static let repoGit = options.bin + "/repo-git.sh"
     /// The repositories' own servers, copied from their settings while claude runs.
     static let mcpConfig = panelDirectory + "/mcp-config.json"
-    static let readOnlyTools = ["Read", "Grep", "Glob", "Bash(ls:*)", "Bash(\(repoGit):*)"]
+    /// With --permission-mode dontAsk, everything else is refused without asking, whatever mode the user's settings set:
+    /// Read, Grep and Glob work only inside the --add-dir directories (the repositories and the saved meetings), and
+    /// Bash only for ls and repo-git.sh.
+    static let readOnlyTools = ["Bash(ls:*)", "Bash(\(repoGit):*)"]
 
     /// What the user said the meeting is about, if anything.
     static func topicLine(_ topic: String) -> String {
@@ -557,7 +563,7 @@ final class Investigator {
         process.arguments = [
             "-p", "--model", model, "--no-session-persistence",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--tools", "Read,Grep,Glob,Bash",
+            "--tools", "Read,Grep,Glob,Bash", "--permission-mode", "dontAsk",
             "--allowedTools", (Investigator.readOnlyTools + servers.flatMap(\.allowedTools)).joined(separator: ","),
             "--append-system-prompt", prompt ?? Investigator.systemPrompt(repos, servers, topic: topic),
         ] + repos.flatMap { ["--add-dir", $0] }
@@ -1225,6 +1231,7 @@ final class Store: ObservableObject {
                 if !value.isEmpty { prep.notes.append(value) }
             case "TERMS":
                 let terms = value.components(separatedBy: CharacterSet(charactersIn: ",、")).map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter(ProjectTerms.isTerm)
                 for repository in prep.repos { ProjectTerms.add(terms, to: repository) }
                 prep.terms = terms.filter { !$0.isEmpty }
             default:
@@ -1890,10 +1897,11 @@ final class Store: ObservableObject {
         guard !options.sample, !cards.isEmpty || prep?.state == .done, var data = sessionJSON() else { return }
         try? FileManager.default.createDirectory(atPath: Store.sessionsDirectory, withIntermediateDirectories: true)
         // /meetlint-recap records work done after the meeting in the same file (after-meeting.py, under its lock): keep it.
-        let lock = open(sessionFile + ".lock", O_CREAT | O_RDWR, 0o644)
+        // The lock file stays: removing it would let one writer lock the old file and another a new one.
+        let lock = open(sessionFile + ".lock", O_CREAT | O_RDWR, 0o600)
         if lock >= 0 { flock(lock, LOCK_EX) }
         defer {
-            if lock >= 0 { flock(lock, LOCK_UN); close(lock); unlink(sessionFile + ".lock") }
+            if lock >= 0 { flock(lock, LOCK_UN); close(lock) }
         }
         if let saved = FileManager.default.contents(atPath: sessionFile),
            let old = (try? JSONSerialization.jsonObject(with: saved)) as? [String: Any],
@@ -2238,9 +2246,12 @@ struct Vocabulary {
             let isDirectory = FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
             candidates = [isDirectory ? path + "/\(code).txt" : path]
         }
-        guard let text = candidates.lazy.compactMap({ try? String(contentsOfFile: $0, encoding: .utf8) }).first else {
+        guard var text = candidates.lazy.compactMap({ try? String(contentsOfFile: $0, encoding: .utf8) }).first else {
             return Vocabulary(terms: [])
         }
+        // The user's own terms, kept apart so that updates do not replace them.
+        let own = (panelDirectory as NSString).deletingLastPathComponent + "/vocabulary/\(code).txt"
+        if let added = try? String(contentsOfFile: own, encoding: .utf8) { text += "\n" + added }
         let terms = text.split(whereSeparator: \.isNewline).compactMap { raw -> Term? in
             let line = raw.trimmingCharacters(in: .whitespaces)
             guard !line.hasPrefix("#"), let colon = line.firstIndex(of: ":") else { return nil }
@@ -2390,7 +2401,14 @@ enum ProjectTerms {
     static func load(_ repository: String) -> [String] {
         guard let text = try? String(contentsOfFile: file(repository), encoding: .utf8) else { return [] }
         return text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+            .filter { !$0.hasPrefix("#") && isTerm($0) }
+    }
+
+    /// Terms go into later meetings' prompts, and the preparation that picks them reads earlier meetings, which anyone
+    /// in them could steer: only what looks like a term is kept, never a sentence or an instruction.
+    static func isTerm(_ term: String) -> Bool {
+        term.range(of: #"^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._+#/&・ー-]{1,39}$"#, options: .regularExpression) != nil
+            && term.split(separator: " ").count <= 4
     }
 
     /// The terms of all these repositories, newest first, at most `limit`.
@@ -2405,7 +2423,7 @@ enum ProjectTerms {
     /// Adds terms (one seen again moves to the end), keeping the newest `limit`.
     static func add(_ terms: [String], to repository: String) {
         let new = terms.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " `\"'「」")) }
-            .filter { $0.count >= 2 && $0.count <= 40 }
+            .filter(isTerm)
         guard !new.isEmpty else { return }
         var list = load(repository).filter { old in !new.contains { $0.lowercased() == old.lowercased() } } + new
         if list.count > limit { list.removeFirst(list.count - limit) }
@@ -2474,7 +2492,9 @@ struct ContentView: View {
 
     /// While the repositories are chosen, only what Meetlint gets ready at launch: the skills and the speech model.
     var shownNotices: [Notice] {
-        store.choosing ? store.notices.filter { ["install", "model", "transcriber"].contains($0.id) } : store.notices
+        // A new version is told about before a meeting, never in one.
+        store.choosing ? store.notices.filter { ["install", "model", "transcriber", "update"].contains($0.id) }
+            : store.notices.filter { $0.id != "update" }
     }
 
     var body: some View {
@@ -3552,6 +3572,11 @@ struct MarkdownView: View {
         }
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // What Claude writes can carry links put there by anyone in the meeting: open web pages only, never file:// or
+        // another app's scheme.
+        .environment(\.openURL, OpenURLAction { url in
+            ["https", "http"].contains(url.scheme?.lowercased() ?? "") ? .systemAction : .discarded
+        })
     }
 
     @ViewBuilder private func view(for block: MarkdownBlock) -> some View {
@@ -3669,20 +3694,33 @@ enum AppBundle {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev"
         let marker = skillsDirectory + "/meetlint-listen/.meetlint-version"
         let transcriber = skillsDirectory + "/meetlint-listen/bin/meetlint-listen"
-        if (try? String(contentsOfFile: marker, encoding: .utf8)) == version, fm.isExecutableFile(atPath: transcriber),
-           !version.hasSuffix("-dirty") {
-            return nil
+        let installed = try? String(contentsOfFile: marker, encoding: .utf8)
+        if let installed, fm.isExecutableFile(atPath: transcriber), !version.hasSuffix("-dirty") {
+            // The same version, or a newer one from another copy of Meetlint (or make install): leave them.
+            if installed == version || installed.compare(version, options: .numeric) == .orderedDescending { return nil }
         }
         do {
             try fm.createDirectory(atPath: skillsDirectory, withIntermediateDirectories: true)
+            // Each skill is made whole beside its place, then swapped in, so a failure leaves the old one working.
+            let staging = URL(fileURLWithPath: skillsDirectory).appendingPathComponent(".meetlint-staging")
+            if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
+            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: staging) }
             for name in try fm.contentsOfDirectory(atPath: source.path) where !name.hasPrefix(".") {
+                let made = staging.appendingPathComponent(name)
+                try fm.copyItem(at: source.appendingPathComponent(name), to: made)
+                if name == "meetlint-listen" {
+                    try fm.copyItem(at: contents.appendingPathComponent("MacOS/meetlint-listen"),
+                                    to: made.appendingPathComponent("bin/meetlint-listen"))
+                    try version.write(to: made.appendingPathComponent(".meetlint-version"), atomically: true, encoding: .utf8)
+                }
                 let target = URL(fileURLWithPath: skillsDirectory).appendingPathComponent(name)
-                if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
-                try fm.copyItem(at: source.appendingPathComponent(name), to: target)
+                if fm.fileExists(atPath: target.path) {
+                    _ = try fm.replaceItemAt(target, withItemAt: made)
+                } else {
+                    try fm.moveItem(at: made, to: target)
+                }
             }
-            try fm.createDirectory(atPath: skillsDirectory + "/meetlint-listen/bin", withIntermediateDirectories: true)
-            try fm.copyItem(at: contents.appendingPathComponent("MacOS/meetlint-listen"), to: URL(fileURLWithPath: transcriber))
-            try version.write(toFile: marker, atomically: true, encoding: .utf8)
             return nil
         } catch {
             return error.localizedDescription
@@ -3727,7 +3765,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         var problem: String?
-        if AppBundle.contents != nil {
+        if let contents = AppBundle.contents {
+            setenv("MEETLINT_LISTEN", contents.path + "/MacOS/meetlint-listen", 1)   // for start.sh
             AppBundle.adoptLoginShellPath()
             problem = AppBundle.installSkills()
         }
@@ -3739,6 +3778,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                          message: "Meetlint copies them into ~/.claude/skills. (\(problem))"))
             }
             if !options.sample && options.replay == nil { Store.shared.prepareSpeechModel() }
+            if AppBundle.contents != nil {
+                Updates.askOnce()
+                await Updates.check()
+            }
         }
     }
 
@@ -3768,38 +3811,127 @@ struct SettingsView: View {
     @EnvironmentObject var store: Store
     @State private var statusLine = AppBundle.statusLineShown
     @State private var statusLineOutput = ""
+    @State private var checkUpdates = Updates.enabled
 
     var body: some View {
+        // Grouped: each setting a row of its own with its explanation under it, so long labels wrap instead of
+        // running out of the window.
         Form {
-            Picker("Meetings are spoken in", selection: $store.languageSetting) {
-                Text("Automatic (\(MeetingLanguage.system.label))").tag("auto")
-                ForEach(MeetingLanguage.allCases) { Text($0.label).tag($0.rawValue) }
+            Section {
+                Picker("Meetings are spoken in", selection: $store.languageSetting) {
+                    Text("Automatic (\(MeetingLanguage.system.label))").tag("auto")
+                    ForEach(MeetingLanguage.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                .disabled(options.languageGiven)
+            } footer: {
+                note(options.languageGiven
+                     ? "Set by --language or --locale when Meetlint was started."
+                     : "What is transcribed, what Claude writes in, and which technical terms it corrects. A meeting under way keeps its language; the next one uses this.")
             }
-            .disabled(options.languageGiven)
-            Text(options.languageGiven
-                 ? "Set by --language or --locale when Meetlint was started."
-                 : "What is transcribed, what Claude writes in, and which technical terms it corrects. A meeting under way keeps its language; the next one uses this.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             if AppBundle.contents != nil {
-                Divider().padding(.vertical, 6)
-                Toggle("Show 🔴 REC in Claude Code's status line", isOn: Binding(
-                    get: { statusLine },
-                    set: { shown in
-                        statusLineOutput = AppBundle.setStatusLine(shown)
-                        statusLine = AppBundle.statusLineShown
-                    }))
-                Text(statusLineOutput.isEmpty
-                     ? "While a meeting is transcribed, so that you know from any Claude Code session. A status line you have stays, after it. Changes ~/.claude/settings.json (backed up first)."
-                     : statusLineOutput.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Section {
+                    Toggle("Show 🔴 REC in Claude Code's status line", isOn: Binding(
+                        get: { statusLine },
+                        set: { shown in
+                            statusLineOutput = AppBundle.setStatusLine(shown)
+                            statusLine = AppBundle.statusLineShown
+                        }))
+                } footer: {
+                    note(statusLineOutput.isEmpty
+                         ? "While a meeting is transcribed, so that you know from any Claude Code session. A status line you have stays, after it. Changes ~/.claude/settings.json (backed up first)."
+                         : statusLineOutput.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                Section {
+                    Toggle("Check for new versions", isOn: Binding(
+                        get: { checkUpdates },
+                        set: { on in
+                            Updates.enabled = on
+                            checkUpdates = on
+                            if on { Task { await Updates.check() } } else { store.dismiss("update") }
+                        }))
+                } footer: {
+                    note("Once a day, asks GitHub which version of Meetlint is the latest. Nothing about your meetings is sent.")
+                }
             }
         }
-        .padding(20)
-        .frame(width: 420)
+        .formStyle(.grouped)
+        .frame(width: 460)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// New versions: once a day, Meetlint.app asks GitHub which release is the latest (nothing else is sent) and, when it is
+/// newer, says so before the next meeting, with how to update. The first launch asks whether to; Settings turns it off.
+enum Updates {
+    static let enabledKey = "checkForUpdates"
+    static let askedKey = "askedAboutUpdates"
+    static let checkedKey = "updatesCheckedAt"
+    static let latestKey = "latestVersion"
+    static let releases = URL(string: "https://github.com/pppp606/meetlint/releases/latest")!
+    static let api = URL(string: "https://api.github.com/repos/pppp606/meetlint/releases/latest")!
+
+    static var enabled: Bool {
+        get { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
+    }
+
+    static var current: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        return version.hasPrefix("v") ? String(version.dropFirst()) : version   // a tag, as git describe gives it
+    }
+
+    /// Installed with Homebrew (brew install --cask): then brew updates it.
+    static var fromHomebrew: Bool {
+        ["/opt/homebrew/Caskroom/meetlint", "/usr/local/Caskroom/meetlint"].contains { FileManager.default.fileExists(atPath: $0) }
+    }
+
+    /// The first time Meetlint.app opens: checking is on unless the user turns it off here.
+    @MainActor static func askOnce() {
+        let defaults = UserDefaults.standard
+        guard !defaults.bool(forKey: askedKey) else { return }
+        defaults.set(true, forKey: askedKey)
+        let alert = NSAlert()
+        alert.messageText = "Check for new versions of Meetlint?"
+        alert.informativeText = "Once a day, Meetlint asks GitHub which version is the latest, and tells you when there is a new one. Nothing about your meetings is sent. You can change this in Settings."
+        alert.addButton(withTitle: "Check for Updates")
+        alert.addButton(withTitle: "Don't Check")
+        enabled = alert.runModal() == .alertFirstButtonReturn
+    }
+
+    static func isNewer(_ version: String) -> Bool { version.compare(current, options: .numeric) == .orderedDescending }
+
+    /// Asks GitHub at most once a day, then tells about the newest version seen if it is newer than this one.
+    @MainActor static func check() async {
+        guard enabled else { return }
+        let defaults = UserDefaults.standard
+        let checked = defaults.object(forKey: checkedKey) as? Date ?? .distantPast
+        if Date().timeIntervalSince(checked) > 24 * 3600 {
+            var request = URLRequest(url: api, timeoutInterval: 15)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            request.setValue("Meetlint/\(current)", forHTTPHeaderField: "User-Agent")
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let release = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let tag = release["tag_name"] as? String {
+                defaults.set(Date(), forKey: checkedKey)
+                defaults.set(tag.hasPrefix("v") ? String(tag.dropFirst()) : tag, forKey: latestKey)
+            }
+        }
+        guard let latest = defaults.string(forKey: latestKey), isNewer(latest) else { return }
+        Store.shared.show(Notice(
+            id: "update", kind: .info, title: "Meetlint \(latest) is out",
+            message: fromHomebrew
+                ? "You have \(current). To update, quit Meetlint and run: brew upgrade --cask meetlint"
+                : "You have \(current). Download it, quit Meetlint, and replace it in Applications with the new one.",
+            action: fromHomebrew ? (label: "What's New", url: releases) : (label: "Download", url: releases)))
     }
 }
 
@@ -3841,6 +3973,7 @@ struct MeetingPanelApp: App {
     @StateObject private var store: Store
 
     init() {
+        umask(0o077)   // what it saves (meetings, logs, terms) is for this user only
         AppDelegate.adoptOldSettings()   // before Store reads them
         _store = StateObject(wrappedValue: Store.shared)
     }
